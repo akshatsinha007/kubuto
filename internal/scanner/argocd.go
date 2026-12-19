@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -123,24 +124,26 @@ func (s *ArgoCDScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Res
 		repoSecrets = append(repoSecrets, secs...)
 	}
 
+	var listErrs []error
 	for _, ns := range namespaces {
 		apps, err := paginatedUnstructuredList(ctx, s.dynamicClient.Resource(applicationGVR).Namespace(ns).List, metav1.ListOptions{})
 		if err != nil {
-			// Per-namespace error: log and continue rather than abort
-			// the whole scan. A user with namespace-scoped RBAC may
-			// legitimately have read access to some namespaces and
-			// not others; we'd rather surface partial results than
-			// nothing.
-			scope := ns
-			if scope == "" {
-				scope = "cluster-wide"
+			// Per-namespace error: continue rather than abort the whole
+			// scan. A user with namespace-scoped RBAC may legitimately
+			// have read access to some namespaces and not others; we'd
+			// rather surface partial results than nothing. The error is
+			// still returned (joined) so the result says the rows are
+			// incomplete — except when the Application CRD simply isn't
+			// installed, which means there is nothing to scan.
+			s.logger.V(1).Info("Failed to list ArgoCD applications", "scope", scopeForLog(ns), "error", err)
+			if !isNotInstalled(err) {
+				listErrs = append(listErrs, &ListError{Namespace: ns, Resource: "applications.argoproj.io", Err: err})
 			}
-			s.logger.V(1).Info("Failed to list ArgoCD applications", "scope", scope, "error", err)
 			continue
 		}
 		// processApplication does real network work for git-source apps
 		// (a Chart.yaml fetch against whatever git host the Application
-		// points at) — run up to scanConcurrency of them at once rather
+		// points at) — run up to opts.concurrency() of them at once rather
 		// than one Application at a time; a hub with thousands of
 		// Applications in one namespace made this the dominant cost of
 		// a scan. processApplication may return multiple resources
@@ -152,7 +155,7 @@ func (s *ArgoCDScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Res
 			resources []types.Resource
 			err       error
 		}
-		results := parallelMap(apps, scanConcurrency, func(app unstructured.Unstructured) appResult {
+		results := parallelMap(apps, opts.concurrency(), func(app unstructured.Unstructured) appResult {
 			appRes, err := s.processApplication(ctx, app, opts, repoSecrets)
 			return appResult{resources: appRes, err: err}
 		})
@@ -165,7 +168,7 @@ func (s *ArgoCDScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Res
 		}
 	}
 
-	return resources, nil
+	return resources, errors.Join(listErrs...)
 }
 
 // repoSecret holds parsed ArgoCD repository / repo-creds secret data.
@@ -477,6 +480,7 @@ func (s *ArgoCDScanner) processGitSource(ctx context.Context, app unstructured.U
 			"app", name, "repo", repoURL, "branch", branch, "error", fetchErr)
 		umbrella.CurrentVersion = gitRevisionLabel(targetRevision)
 		umbrella.CompatError = sanitiseFetchError(fetchErr, auth)
+		umbrella.StatusReason = types.StatusReasonGitPinned
 		return []types.Resource{umbrella}, nil
 	}
 

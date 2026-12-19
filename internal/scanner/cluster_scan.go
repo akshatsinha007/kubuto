@@ -3,9 +3,11 @@ package scanner
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/akshatsinha007/kubuto/internal/client"
 	"github.com/akshatsinha007/kubuto/internal/config"
+	"github.com/akshatsinha007/kubuto/internal/errs"
 	"github.com/akshatsinha007/kubuto/internal/utils"
 	"github.com/akshatsinha007/kubuto/pkg/types"
 	"github.com/go-logr/logr"
@@ -34,6 +36,8 @@ type ClusterScanParams struct {
 	K8sVersion      string
 	Version         string // kubuto's own build version, stamped into ScanResult.Metadata.KubutoVersion
 	DefaultGitAuth  client.GitAuth
+	// Concurrency caps per-scanner network fetches (0 = default).
+	Concurrency int
 }
 
 // RunClusterScan creates scanners, validates them, and executes a cluster scan.
@@ -48,7 +52,7 @@ func RunClusterScan(ctx context.Context, params ClusterScanParams) (*types.ScanR
 
 	kubeClient, err := client.NewKubeClient(&cfg.Cluster)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create kubernetes client: %w", err)
+		return nil, errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to create kubernetes client: %v", err), err)
 	}
 
 	logger := params.Logger
@@ -94,7 +98,7 @@ func RunClusterScan(ctx context.Context, params ClusterScanParams) (*types.ScanR
 	if wantArgo || wantFlux {
 		dynamicClient, err := client.NewDynamicClient(&cfg.Cluster)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create dynamic client for gitops scan: %w", err)
+			return nil, errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to create dynamic client for gitops scan: %v", err), err)
 		}
 
 		// GitOps scanners receive `helmClient`, not an engine client —
@@ -134,7 +138,7 @@ func RunClusterScan(ctx context.Context, params ClusterScanParams) (*types.ScanR
 	// Validate scanners
 	for _, s := range coordinator.Scanners {
 		if err := s.Validate(ctx); err != nil {
-			return nil, fmt.Errorf("failed to validate scanner %s: %w", s.Name(), err)
+			return nil, errs.New(errs.CodeInternal, fmt.Sprintf("failed to validate scanner %s: %v", s.Name(), err), err)
 		}
 	}
 
@@ -146,6 +150,7 @@ func RunClusterScan(ctx context.Context, params ClusterScanParams) (*types.ScanR
 		K8sVersion:      params.K8sVersion,
 		GitOpsConfigs:   gitopsConfigs,
 		DefaultGitAuth:  params.DefaultGitAuth,
+		Concurrency:     params.Concurrency,
 	}
 
 	result, err := coordinator.ExecuteScans(ctx, scanOpts)
@@ -154,6 +159,12 @@ func RunClusterScan(ctx context.Context, params ClusterScanParams) (*types.ScanR
 	}
 
 	result.Metadata.KubutoVersion = params.Version
+	result.Metadata.Namespaces = append([]string{}, cfg.Scanning.Namespaces.Include...)
+	result.Metadata.ScanTypes = []string{}
+	for _, s := range scanners {
+		result.Metadata.ScanTypes = append(result.Metadata.ScanTypes, strings.ToLower(s.Name()))
+	}
+	result.Metadata.ClusterName = client.CurrentClusterName(&cfg.Cluster)
 
 	return result, nil
 }

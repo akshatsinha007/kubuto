@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -136,6 +137,11 @@ func (s *FluxScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Resou
 		if err != nil {
 			s.logger.V(1).Info("Failed to list HelmRepositories",
 				"namespace", scopeForLog(ns), "error", err)
+			if !isNotInstalled(err) {
+				// Without HelmRepositories every release below reports
+				// source_not_found; say why instead of failing quietly.
+				allErrors = append(allErrors, &ListError{Namespace: ns, Resource: "helmrepositories.source.toolkit.fluxcd.io", Err: err})
+			}
 			continue
 		}
 		for _, repo := range repos {
@@ -153,9 +159,11 @@ func (s *FluxScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Resou
 	for _, ns := range namespaces {
 		releases, err := s.listHelmReleases(ctx, ns)
 		if err != nil {
-			allErrors = append(allErrors, fmt.Errorf("list HelmReleases in %s: %w", scopeForLog(ns), err))
 			s.logger.V(1).Info("Failed to list HelmReleases",
 				"namespace", scopeForLog(ns), "error", err)
+			if !isNotInstalled(err) {
+				allErrors = append(allErrors, &ListError{Namespace: ns, Resource: "helmreleases.helm.toolkit.fluxcd.io", Err: err})
+			}
 			continue
 		}
 
@@ -166,18 +174,15 @@ func (s *FluxScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Resou
 		// HelmRelease rows because index.yaml lookup needs a real
 		// http(s) URL. Both resolveSourceRef (may GET a GitRepository
 		// object) and processHelmRelease (index.yaml lookup) are real
-		// network-bound work — run up to scanConcurrency releases at
+		// network-bound work — run up to opts.concurrency() releases at
 		// once instead of one at a time.
-		resources = append(resources, parallelMap(releases, scanConcurrency, func(release unstructured.Unstructured) types.Resource {
+		resources = append(resources, parallelMap(releases, opts.concurrency(), func(release unstructured.Unstructured) types.Resource {
 			repoURL := s.resolveSourceRef(ctx, release, repoMap)
 			return s.processHelmRelease(ctx, release, opts, repoURL)
 		})...)
 	}
 
-	if len(allErrors) > 0 {
-		return resources, fmt.Errorf("flux scan completed with %d errors: %v", len(allErrors), allErrors[0])
-	}
-	return resources, nil
+	return resources, errors.Join(allErrors...)
 }
 
 // scopeForLog turns the empty-string sentinel into a human-readable
@@ -193,14 +198,17 @@ func scopeForLog(ns string) string {
 func (s *FluxScanner) listHelmReleases(ctx context.Context, namespace string) ([]unstructured.Unstructured, error) {
 	// Try v2 first, fall back to v2beta1
 	items, err := paginatedUnstructuredList(ctx, s.dynamicClient.Resource(helmReleaseGVR).Namespace(namespace).List, metav1.ListOptions{})
-	if err != nil {
-		s.logger.V(1).Info("HelmRelease v2 not found, trying v2beta1", "error", err)
-		items, err = paginatedUnstructuredList(ctx, s.dynamicClient.Resource(helmReleaseGVRv2beta1).Namespace(namespace).List, metav1.ListOptions{})
-		if err != nil {
-			return nil, err
-		}
+	if err == nil {
+		return items, nil
 	}
-	return items, nil
+	// Only fall back to v2beta1 when v2 isn't served at all. Any other
+	// failure (forbidden, unreachable) is the real answer — retrying on
+	// v2beta1 would replace it with a misleading 404.
+	if !isNotInstalled(err) {
+		return nil, err
+	}
+	s.logger.V(1).Info("HelmRelease v2 not found, trying v2beta1", "error", err)
+	return paginatedUnstructuredList(ctx, s.dynamicClient.Resource(helmReleaseGVRv2beta1).Namespace(namespace).List, metav1.ListOptions{})
 }
 
 // listHelmRepositories lists Flux HelmRepository resources.
@@ -290,6 +298,12 @@ func (s *FluxScanner) processHelmRelease(ctx context.Context, release unstructur
 	// Resolve LatestVersion via direct index.yaml fetch — same path
 	// `helm.go` uses, so output columns are identical across scanners.
 	// No-op for GitRepository / oci:// / blank repoURL by design.
+	if repoURL == "" && chartName != "" && sourceName != "" {
+		// The HelmRelease points at a source object we couldn't find
+		// (or couldn't read) — more specific than "repo unknown".
+		res.StatusReason = types.StatusReasonSourceNotFound
+	}
+
 	ResolveLatestFromIndex(ctx, s.helmClient, s.logger, &res, repoURL, chartName, chartVersion)
 
 	return res

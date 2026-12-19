@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"fmt"
-
 	"github.com/akshatsinha007/kubuto/internal/cache"
 	"github.com/akshatsinha007/kubuto/internal/client"
 	"github.com/akshatsinha007/kubuto/internal/config"
@@ -114,6 +112,7 @@ type ScanCoordinator struct {
 func (sc *ScanCoordinator) ExecuteScans(ctx context.Context, opts ScanOptions) (*types.ScanResult, error) {
 	var allResources []types.Resource
 	var allErrors []types.ScanError
+	failed := 0
 
 	// Pass the config from the coordinator to the options for the scanners to use.
 	opts.Config = sc.Config
@@ -133,22 +132,25 @@ func (sc *ScanCoordinator) ExecuteScans(ctx context.Context, opts ScanOptions) (
 
 		batch := sc.Scanners[i:end]
 
-		// Process current batch
+		// Process current batch. A scanner that hits errors still
+		// contributes whatever rows it found (partial results); its
+		// errors are classified and the scanner counts as failed.
 		for _, s := range batch {
 			resources, err := s.Scan(ctx, opts)
-			if err != nil {
-				allErrors = append(allErrors, types.ScanError{Message: fmt.Sprintf("scanner %s failed: %v", s.Name(), err)})
-				continue
-			}
 			allResources = append(allResources, resources...)
+			if err != nil {
+				allErrors = append(allErrors, toScanErrors(s.Name(), err)...)
+				failed++
+			}
 		}
 	}
 
 	result := &types.ScanResult{
 		Resources: allResources,
 		Errors:    allErrors,
-		// Metadata and Statistics will be populated later
+		// Metadata and the rest of Statistics are populated by the caller.
 	}
+	result.Statistics.FailedScans = failed
 
 	return result, nil
 }

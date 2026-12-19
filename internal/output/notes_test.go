@@ -60,3 +60,25 @@ func TestTransparencyNotes_Mixed(t *testing.T) {
 		t.Errorf("notes[1] = %q, want %q", got, want)
 	}
 }
+
+func TestTransparencyNotes_FromStatusReason(t *testing.T) {
+	resources := []types.Resource{
+		{Name: "a", StatusReason: types.StatusReasonRepoUnreachable},
+		{Name: "b", StatusReason: types.StatusReasonRepoUnreachable},
+		{Name: "c", StatusReason: types.StatusReasonSourceNotFound},
+		{Name: "d", StatusReason: types.StatusReasonOCINotSupported, Repository: "oci://x"},
+	}
+	notes := TransparencyNotes(resources)
+	if len(notes) != 3 {
+		t.Fatalf("expected 3 notes, got %d: %v", len(notes), notes)
+	}
+	if want := "1 chart(s) sourced from OCI registries — latest-version lookup isn't supported for OCI repos yet."; notes[0] != want {
+		t.Errorf("notes[0] = %q, want %q", notes[0], want)
+	}
+	if want := "2 row(s) unknown: chart repository or registry could not be reached (repo_unreachable)."; notes[1] != want {
+		t.Errorf("notes[1] = %q, want %q", notes[1], want)
+	}
+	if want := "1 row(s) unknown: GitOps source object not found (source_not_found)."; notes[2] != want {
+		t.Errorf("notes[2] = %q, want %q", notes[2], want)
+	}
+}

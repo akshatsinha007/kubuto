@@ -2,13 +2,22 @@ package scanner
 
 import "sync"
 
-// scanConcurrency bounds how many per-resource network fetches
+// defaultScanConcurrency bounds how many per-resource network fetches
 // (index.yaml lookups, git Chart.yaml fetches) any one scanner runs at
-// once. Shared by helm.go/argocd.go/flux.go so a cluster with thousands
-// of resources in one namespace doesn't fetch them one at a time, but
-// also doesn't fire off unbounded simultaneous requests against a
-// chart repo or git host.
-const scanConcurrency = 20
+// once when ScanOptions.Concurrency is unset. Shared by
+// helm.go/argocd.go/flux.go so a cluster with thousands of resources in
+// one namespace doesn't fetch them one at a time, but also doesn't fire
+// off unbounded simultaneous requests against a chart repo or git host.
+// `--concurrency` / `scanning.concurrency` override it.
+const defaultScanConcurrency = 20
+
+// concurrency returns the effective per-scanner fetch concurrency.
+func (o ScanOptions) concurrency() int {
+	if o.Concurrency > 0 {
+		return o.Concurrency
+	}
+	return defaultScanConcurrency
+}
 
 // parallelMap calls fn once per item in items, running up to `limit`
 // calls concurrently, and returns the results in the same order as

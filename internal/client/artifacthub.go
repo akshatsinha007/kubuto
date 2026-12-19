@@ -52,7 +52,7 @@ func (c *ArtifactHubClient) GetChartVersions(ctx context.Context, repoName, char
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body) // Read body for logging, ignore error
-		return nil, fmt.Errorf("unexpected status code: %s. Body: %s", resp.Status, string(body))
+		return nil, fmt.Errorf("%w. Body: %s", &HTTPStatusError{StatusCode: resp.StatusCode, Status: resp.Status}, string(body))
 	}
 
 	var pkg HelmPackage
@@ -101,7 +101,7 @@ func (c *ArtifactHubClient) SearchChart(ctx context.Context, chartName string) (
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("search request failed with status: %s", resp.Status)
+		return "", "", fmt.Errorf("search request failed: %w", &HTTPStatusError{StatusCode: resp.StatusCode, Status: resp.Status})
 	}
 
 	var searchResponse ArtifactHubSearchResponse
@@ -110,7 +110,7 @@ func (c *ArtifactHubClient) SearchChart(ctx context.Context, chartName string) (
 	}
 
 	if len(searchResponse.Packages) == 0 {
-		return "", "", fmt.Errorf("no packages found for chart %s", chartName)
+		return "", "", fmt.Errorf("%w: no Artifact Hub packages found for chart %s", ErrChartNotFound, chartName)
 	}
 
 	// Return the first result. This is a heuristic.

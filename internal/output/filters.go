@@ -28,8 +28,9 @@ func FilterResources(resources []types.Resource, filters []string, securityOnly 
 
 	var result []types.Resource
 	for _, r := range resources {
-		// If --security-only, only show resources with security risk
-		if securityOnly && r.SecurityRisk == types.SecurityRiskNone {
+		// If --security-only, only show resources with security risk.
+		// An empty risk means "not computed" and is treated like none.
+		if securityOnly && (r.SecurityRisk == types.SecurityRiskNone || r.SecurityRisk == "") {
 			continue
 		}
 

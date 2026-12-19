@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/akshatsinha007/kubuto/internal/version"
 	"github.com/akshatsinha007/kubuto/pkg/types"
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -45,19 +47,27 @@ func (s *ImageScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Reso
 		namespaces = []string{corev1.NamespaceAll}
 	}
 
+	var listErrs []error
 	for _, ns := range namespaces {
-		// Get all workloads
+		// Get all workloads. A failed list is recorded and the other
+		// workload kinds are still scanned.
 		deployments, err := s.kubeClient.AppsV1().Deployments(ns).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			s.logger.Error(err, "failed to list deployments", "namespace", ns)
+			s.logger.V(1).Info("failed to list deployments", "namespace", ns, "error", err)
+			listErrs = append(listErrs, &ListError{Namespace: ns, Resource: "deployments", Err: err})
+			deployments = &appsv1.DeploymentList{}
 		}
 		daemonsets, err := s.kubeClient.AppsV1().DaemonSets(ns).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			s.logger.Error(err, "failed to list daemonsets", "namespace", ns)
+			s.logger.V(1).Info("failed to list daemonsets", "namespace", ns, "error", err)
+			listErrs = append(listErrs, &ListError{Namespace: ns, Resource: "daemonsets", Err: err})
+			daemonsets = &appsv1.DaemonSetList{}
 		}
 		statefulsets, err := s.kubeClient.AppsV1().StatefulSets(ns).List(ctx, metav1.ListOptions{})
 		if err != nil {
-			s.logger.Error(err, "failed to list statefulsets", "namespace", ns)
+			s.logger.V(1).Info("failed to list statefulsets", "namespace", ns, "error", err)
+			listErrs = append(listErrs, &ListError{Namespace: ns, Resource: "statefulsets", Err: err})
+			statefulsets = &appsv1.StatefulSetList{}
 		}
 
 		// Process workloads
@@ -72,7 +82,7 @@ func (s *ImageScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Reso
 		}
 	}
 
-	return resources, nil
+	return resources, errors.Join(listErrs...)
 }
 
 func (s *ImageScanner) processWorkload(ctx context.Context, spec *corev1.PodSpec, namespace, ownerName string) []types.Resource {
@@ -87,13 +97,40 @@ func (s *ImageScanner) processWorkload(ctx context.Context, spec *corev1.PodSpec
 			continue
 		}
 
+		// Every container image gets a row — including ones that are
+		// already current or whose lookup failed — so "no row" never
+		// has to be read as "fine". StatusReason says why a row is
+		// unknown.
+		res := types.Resource{
+			Name:           imageName,
+			Namespace:      namespace,
+			Type:           types.ResourceTypeImage,
+			CurrentVersion: imageIdentifier,
+			UpdateStatus:   types.UpdateStatusUnknown,
+			Labels:         map[string]string{"workload": ownerName, "container": container.Name},
+		}
+
 		isDigest := strings.Contains(imageIdentifier, "sha256:")
 		s.logger.V(1).Info("Scanning image", "imageName", imageName, "identifier", imageIdentifier, "isDigest", isDigest)
+
+		var currentVersion *semver.Version
+		if !isDigest {
+			v, err := version.Parse(imageIdentifier)
+			if err != nil {
+				s.logger.V(1).Info("Image tag is not a semantic version", "image", image, "error", err)
+				res.StatusReason = types.StatusReasonVersionUnparseable
+				resources = append(resources, res)
+				continue
+			}
+			currentVersion = v
+		}
 
 		// Get all available tags for the repository
 		tags, err := s.registryClient.GetTags(ctx, imageName)
 		if err != nil {
 			s.logger.V(1).Info("Failed to get tags for image", "imageName", imageName, "error", err)
+			res.StatusReason = reasonFromLookupError(err)
+			resources = append(resources, res)
 			continue
 		}
 		s.logger.V(1).Info("Found tags for image", "imageName", imageName, "count", len(tags))
@@ -101,55 +138,24 @@ func (s *ImageScanner) processWorkload(ctx context.Context, spec *corev1.PodSpec
 		availableVers := version.StringsToVersions(tags)
 
 		var latest, latestMinor, latestPatch *semver.Version
-		var updateStatus types.UpdateStatus
-
 		if isDigest {
 			// For digests, we don't have a "current" version to compare against.
 			// So, we find the absolute latest semver tag in the repository.
 			latest, latestMinor, latestPatch = version.Resolve(nil, availableVers) // Pass nil for currentVersion
 			if latest != nil {
-				updateStatus = types.UpdateStatusDigestUpdateAvailable
+				res.UpdateStatus = types.UpdateStatusDigestUpdateAvailable
 			} else {
-				updateStatus = types.UpdateStatusPinnedDigest
+				res.UpdateStatus = types.UpdateStatusPinnedDigest
 			}
 		} else {
-			// For tags, we proceed as before.
-			currentVersion, err := version.Parse(imageIdentifier)
-			if err != nil {
-				s.logger.V(1).Info("Skipping image with non-semver tag", "image", image, "error", err)
-				continue
-			}
 			latest, latestMinor, latestPatch = version.Resolve(currentVersion, availableVers)
 			if latest != nil {
-				updateStatus = version.Compare(currentVersion, latest)
+				res.UpdateStatus = version.Compare(currentVersion, latest)
 			} else {
-				updateStatus = types.UpdateStatusCurrent
+				res.UpdateStatus = types.UpdateStatusCurrent
 			}
 		}
 
-		var latestStr string
-		if latest != nil {
-			latestStr = latest.String()
-		}
-		s.logger.V(1).Info("Resolved versions", "imageName", imageName, "latest", latestStr)
-
-		if latest == nil && !isDigest {
-			s.logger.V(1).Info("No newer version found for tagged image", "imageName", imageName)
-			continue
-		}
-
-		// Create the resource, but only if there's an update or it's a digest.
-		if latest == nil && !isDigest {
-			continue
-		}
-
-		res := types.Resource{
-			Name:           imageName,
-			Namespace:      namespace,
-			Type:           types.ResourceTypeImage,
-			CurrentVersion: imageIdentifier,
-			UpdateStatus:   updateStatus,
-		}
 		if latest != nil {
 			res.LatestVersion = latest.String()
 		}
@@ -159,6 +165,7 @@ func (s *ImageScanner) processWorkload(ctx context.Context, spec *corev1.PodSpec
 		if latestPatch != nil {
 			res.LatestPatch = latestPatch.String()
 		}
+		s.logger.V(1).Info("Resolved versions", "imageName", imageName, "latest", res.LatestVersion)
 		resources = append(resources, res)
 	}
 	return resources

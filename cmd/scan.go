@@ -2,14 +2,21 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/akshatsinha007/kubuto/internal/client"
 	"github.com/akshatsinha007/kubuto/internal/config"
+	"github.com/akshatsinha007/kubuto/internal/errs"
 	"github.com/akshatsinha007/kubuto/internal/output"
 	"github.com/akshatsinha007/kubuto/internal/scanner"
 	"github.com/akshatsinha007/kubuto/internal/utils"
-	"github.com/spf13/cobra"
+	"github.com/akshatsinha007/kubuto/pkg/api"
+	"github.com/akshatsinha007/kubuto/pkg/types"
 )
 
 var scanCmd = &cobra.Command{
@@ -34,171 +41,172 @@ Examples:
   kubuto scan -n devtroncd,default           # restrict to two namespaces
   kubuto scan --gitops argocd -n devtroncd   # argocd apps in devtroncd only
   kubuto scan --type helm --gitops argocd    # both helm + argocd (explicit opt-in)`,
-	RunE: func(cmd *cobra.Command, args []string) error {
-		cfg, err := config.LoadConfig(cfgFile)
-		if err != nil {
-			return fmt.Errorf("failed to load config: %w", err)
+	RunE: runScan,
+}
+
+// resolveScanSelection turns --type / --gitops / --all into the scan
+// types and GitOps provider to run. Kept separate from runScan so the
+// combinations can be table-tested without a cluster.
+func resolveScanSelection(flags *pflag.FlagSet) ([]string, string, error) {
+	scanTypes, _ := flags.GetStringSlice("type")
+	typeFlagSet := flags.Changed("type")
+	gitopsProvider, _ := flags.GetString("gitops")
+	allFlag, _ := flags.GetBool("all")
+
+	// `--all` is a convenience for the dominant use case
+	// "tell me everything that has a current↔latest mapping". It is
+	// strictly a *superset* in the chart dimension (helm + flux +
+	// argocd) and a strict *subset* in the type dimension (it
+	// excludes images, which is a different lookup pipeline against
+	// container registries). Mutually exclusive with explicit
+	// --gitops because mixing them is always either redundant
+	// (--all --gitops argocd) or contradictory (--all --gitops none).
+	if allFlag {
+		if gitopsProvider != "" && gitopsProvider != scanner.GitOpsProviderAll {
+			return nil, "", errs.InvalidInput("--all and --gitops are mutually exclusive (use --gitops alone if you want a single provider)")
 		}
+		scanTypes = []string{"helm"}
+		gitopsProvider = scanner.GitOpsProviderAll
+	}
 
-		verbose, _ := cmd.Flags().GetBool("verbose")
-		logger := utils.NewLogger(&cfg.Logging, verbose)
-		logger.Info("Starting scan")
+	// `--gitops X` (without --all and without an explicit --type)
+	// is a pure GitOps mode, not "helm + GitOps". The doc string on
+	// the flag has always promised "only argocd applications" /
+	// "only flux helmreleases"; previously the default --type=helm
+	// silently appended a 200+ row helm scan on top, drowning the
+	// GitOps rows. If a user wants the additive shape they can
+	// pass --type explicitly (`--type helm --gitops argocd`) or
+	// use --all.
+	if gitopsProvider != "" && gitopsProvider != "none" &&
+		gitopsProvider != scanner.GitOpsProviderAll && !typeFlagSet {
+		scanTypes = nil
+	}
+	return scanTypes, gitopsProvider, nil
+}
 
-		scanTypes, _ := cmd.Flags().GetStringSlice("type")
-		typeFlagSet := cmd.Flags().Changed("type")
+// applyScanFlagOverrides copies tuning flags onto the config, but only
+// the ones the user actually set: an unset flag's default must never
+// overwrite a value from the config file (it used to, which made
+// scanning.batch_size impossible to set).
+func applyScanFlagOverrides(flags *pflag.FlagSet, cfg *config.Config) error {
+	if flags.Changed("batch-size") {
+		cfg.Scanning.BatchSize, _ = flags.GetInt("batch-size")
+	}
+	if flags.Changed("concurrency") {
+		cfg.Scanning.Concurrency, _ = flags.GetInt("concurrency")
+	}
+	if flags.Changed("timeout") {
+		cfg.Scanning.Timeout, _ = flags.GetDuration("timeout")
+	}
+	if cfg.Scanning.BatchSize < 0 || cfg.Scanning.Concurrency < 0 || cfg.Scanning.Timeout < 0 {
+		return errs.InvalidInput("--batch-size, --concurrency and --timeout must not be negative")
+	}
+	return nil
+}
 
-		// Validate --type values up-front. The dispatcher in
-		// `RunClusterScan` (cluster_scan.go) silently no-ops on unknown
-		// values, which previously caused `kubuto scan --type gitops`
-		// to print an empty table with exit code 0 — indistinguishable
-		// from a working command on a quiet cluster. Reject unknowns
-		// with a message that points at the right flag (`--gitops` /
-		// `--all`) so the user can self-correct without reading source.
-		if typeFlagSet {
-			for _, t := range scanTypes {
-				if !scanner.IsValidScanType(t) {
-					return fmt.Errorf(
-						"--type %q is not a valid resource type.\n"+
-							"  Valid values: %v.\n"+
-							"  To scan ArgoCD or Flux sources use --gitops argocd|flux,\n"+
-							"  or --all to combine helm + GitOps in one pass.",
-						t, scanner.ValidScanTypes)
-				}
-			}
-		}
+func runScan(cmd *cobra.Command, args []string) error {
+	flags := cmd.Flags()
+	outputFormat, _ := flags.GetString("output")
+	if err := validateOutputFormat(outputFormat); err != nil {
+		return err
+	}
+	jsonErrors = outputFormat == "json"
 
-		gitopsProvider, _ := cmd.Flags().GetString("gitops")
-		gitopsNamespace, _ := cmd.Flags().GetString("gitops-namespace")
-		namespaceFlag, _ := cmd.Flags().GetStringSlice("namespace")
-		k8sVersion, _ := cmd.Flags().GetString("k8s-version")
-		batchSize, _ := cmd.Flags().GetInt("batch-size")
-		allFlag, _ := cmd.Flags().GetBool("all")
+	cfg, err := config.LoadConfig(cfgFile)
+	if err != nil {
+		return errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to load config: %v", err), err)
+	}
 
-		// Global git credential fallback — used only when a git source's
-		// repo has no matching ArgoCD secret and no per-repo/per-prefix
-		// `scanning.argocd.gitops` entry either. Covers the common case
-		// of one PAT/token that's valid for every repo under a git host
-		// or group (e.g. a whole GitLab group of GitOps-generated repos)
-		// without requiring one config entry per repo.
-		gitToken, _ := cmd.Flags().GetString("git-token")
-		gitUsername, _ := cmd.Flags().GetString("git-username")
-		gitPassword, _ := cmd.Flags().GetString("git-password")
-		defaultGitAuth := client.GitAuth{Token: gitToken, Username: gitUsername, Password: gitPassword}
+	verbose, _ := flags.GetBool("verbose")
+	quiet, _ := flags.GetBool("quiet")
+	logger := utils.NewLogger(&cfg.Logging, verbose)
+	if quiet && !verbose {
+		logger = logr.Discard()
+	}
+	logger.Info("Starting scan")
 
-		// `--all` is a convenience for the dominant use case
-		// "tell me everything that has a current↔latest mapping". It is
-		// strictly a *superset* in the chart dimension (helm + flux +
-		// argocd) and a strict *subset* in the type dimension (it
-		// excludes images, which is a different lookup pipeline against
-		// container registries). Mutually exclusive with explicit
-		// --gitops because mixing them is always either redundant
-		// (--all --gitops argocd) or contradictory (--all --gitops none).
-		if allFlag {
-			if gitopsProvider != "" && gitopsProvider != scanner.GitOpsProviderAll {
-				return fmt.Errorf("--all and --gitops are mutually exclusive (use --gitops alone if you want a single provider)")
-			}
-			scanTypes = []string{"helm"}
-			gitopsProvider = scanner.GitOpsProviderAll
-		}
+	scanTypes, gitopsProvider, err := resolveScanSelection(flags)
+	if err != nil {
+		return err
+	}
 
-		// `--gitops X` (without --all and without an explicit --type)
-		// is a pure GitOps mode, not "helm + GitOps". The doc string on
-		// the flag has always promised "only argocd applications" /
-		// "only flux helmreleases"; previously the default --type=helm
-		// silently appended a 200+ row helm scan on top, drowning the
-		// GitOps rows. If a user wants the additive shape they can
-		// pass --type explicitly (`--type helm --gitops argocd`) or
-		// use --all.
-		if gitopsProvider != "" && gitopsProvider != "none" &&
-			gitopsProvider != scanner.GitOpsProviderAll && !typeFlagSet {
-			scanTypes = nil
-		}
+	if err := applyScanFlagOverrides(flags, cfg); err != nil {
+		return err
+	}
 
-		// `--namespace ns1,ns2` overrides the include list from the
-		// config file. We push it onto cfg.Scanning.Namespaces.Include
-		// (rather than only ScanOptions.Namespaces) so any code path
-		// that reads from the config object — current or future —
-		// observes a single source of truth. RunClusterScan then
-		// forwards this to ScanOptions.Namespaces just as before.
-		if len(namespaceFlag) > 0 {
-			cfg.Scanning.Namespaces.Include = namespaceFlag
-		}
+	// Global git credential fallback — used only when a git source's
+	// repo has no matching ArgoCD secret and no per-repo/per-prefix
+	// `scanning.argocd.gitops` entry either. Covers the common case
+	// of one PAT/token that's valid for every repo under a git host
+	// or group (e.g. a whole GitLab group of GitOps-generated repos)
+	// without requiring one config entry per repo.
+	gitToken, _ := flags.GetString("git-token")
+	gitUsername, _ := flags.GetString("git-username")
+	gitPassword, _ := flags.GetString("git-password")
 
-		// Update config with command-line value if provided
-		cfg.Scanning.BatchSize = batchSize
+	gitopsNamespace, _ := flags.GetString("gitops-namespace")
+	namespaces, _ := flags.GetStringSlice("namespace")
+	k8sVersion, _ := flags.GetString("k8s-version")
+	filters, _ := flags.GetStringSlice("filter")
+	securityOnly, _ := flags.GetBool("security-only")
+	destCluster, _ := flags.GetString("destination-cluster")
+	sortBy, _ := flags.GetString("sort-by")
 
-		// Auto-detect K8s version if not provided
-		if k8sVersion == "" {
-			kubeClient, err := client.NewKubeClient(&cfg.Cluster)
-			if err == nil {
-				k8sVersion, err = client.GetClusterK8sVersion(kubeClient)
-				if err != nil {
-					logger.V(1).Info("Failed to detect K8s version", "error", err)
-				} else {
-					logger.V(1).Info("Auto-detected K8s version", "version", k8sVersion)
-				}
-			}
-		}
+	result, err := api.Scan(cmd.Context(), api.Options{
+		Config:             cfg,
+		Kubeconfig:         kubeconfig,
+		ScanTypes:          scanTypes,
+		GitOpsProvider:     gitopsProvider,
+		GitOpsNamespace:    gitopsNamespace,
+		Namespaces:         namespaces,
+		K8sVersion:         k8sVersion,
+		Filters:            filters,
+		SecurityOnly:       securityOnly,
+		DestinationCluster: destCluster,
+		SortBy:             sortBy,
+		Concurrency:        cfg.Scanning.Concurrency,
+		Timeout:            cfg.Scanning.Timeout,
+		DefaultGitAuth:     client.GitAuth{Token: gitToken, Username: gitUsername, Password: gitPassword},
+		Logger:             logger,
+		Version:            Version,
+	})
+	if err != nil {
+		return err
+	}
 
-		// Run shared cluster scan
-		result, err := scanner.RunClusterScan(cmd.Context(), scanner.ClusterScanParams{
-			Config:          cfg,
-			Kubeconfig:      kubeconfig,
-			Logger:          logger,
-			GitOpsProvider:  gitopsProvider,
-			GitOpsNamespace: gitopsNamespace,
-			ScanTypes:       scanTypes,
-			K8sVersion:      k8sVersion,
-			Version:         Version,
-			DefaultGitAuth:  defaultGitAuth,
-		})
-		if err != nil {
-			return err
-		}
+	outcome := api.Assess(result)
+	if outcome != nil && outcome.Code != errs.CodePartialResult {
+		// Nothing usable was read (cluster unreachable, forbidden, ...):
+		// report the error instead of an empty table.
+		return outcome
+	}
 
-		// Apply filters
-		filters, _ := cmd.Flags().GetStringSlice("filter")
-		securityOnly, _ := cmd.Flags().GetBool("security-only")
-		result.Resources = output.FilterResources(result.Resources, filters, securityOnly)
+	exportPath, _ := flags.GetString("export")
+	if err := output.FormatTo(result, outputFormat, exportPath); err != nil {
+		return errs.New(errs.CodeInternal, fmt.Sprintf("failed to format output: %v", err), err)
+	}
 
-		destCluster, _ := cmd.Flags().GetString("destination-cluster")
-		result.Resources = output.FilterByDestination(result.Resources, destCluster)
+	if outputFormat == "table" && exportPath == "" && !quiet {
+		output.PrintTransparencyNotes(cmd.ErrOrStderr(), result.Resources)
+	}
 
-		// Apply sorting
-		sortBy, _ := cmd.Flags().GetString("sort-by")
-		result.Resources = output.SortResources(result.Resources, sortBy)
+	logger.Info("Scan finished")
 
-		// Update statistics after filtering
-		result.Statistics.TotalResources = len(result.Resources)
-		result.Statistics.CurrentResources = 0
-		result.Statistics.UpdatesAvailable = 0
-		result.Statistics.SecurityIssues = 0
-		for _, r := range result.Resources {
-			switch r.UpdateStatus {
-			case "current":
-				result.Statistics.CurrentResources++
-			default:
-				result.Statistics.UpdatesAvailable++
-			}
-			if r.SecurityRisk != "none" && r.SecurityRisk != "" {
-				result.Statistics.SecurityIssues++
-			}
-		}
+	if outcome != nil {
+		// Output was written; warn on stderr and exit 4 so scripts and
+		// agents can tell the rows are incomplete.
+		printScanErrors(cmd.ErrOrStderr(), result.Errors)
+		return &exitStatus{code: errs.ExitPartial}
+	}
+	return nil
+}
 
-		outputFormat, _ := cmd.Flags().GetString("output")
-		exportPath, _ := cmd.Flags().GetString("export")
-
-		if err := output.FormatTo(result, outputFormat, exportPath); err != nil {
-			return fmt.Errorf("failed to format output: %w", err)
-		}
-
-		if outputFormat == "table" && exportPath == "" {
-			output.PrintTransparencyNotes(result.Resources)
-		}
-
-		logger.Info("Scan finished")
-		return nil
-	},
+// printScanErrors writes one human-readable line per scan error.
+func printScanErrors(w io.Writer, scanErrs []types.ScanError) {
+	fmt.Fprintf(w, "Warning: results are incomplete (%d error(s)):\n", len(scanErrs))
+	for _, e := range scanErrs {
+		fmt.Fprintf(w, "  [%s] %s\n", e.Code, e.Message)
+	}
 }
 
 func init() {
@@ -210,14 +218,12 @@ func init() {
 	scanCmd.Flags().StringSlice("filter", []string{}, "Filter results (current,patch,minor,major,deprecated)")
 	scanCmd.Flags().String("sort-by", "name", "Sort results by field (name,namespace,status,risk,destination)")
 	scanCmd.Flags().Bool("security-only", false, "Show only resources with security updates")
+	_ = scanCmd.Flags().MarkDeprecated("security-only", "security risk is not computed yet, so this currently returns no rows")
 	scanCmd.Flags().String("export", "", "Export results to file")
-	scanCmd.Flags().Bool("watch", false, "Watch for changes and re-scan periodically")
-	scanCmd.Flags().Bool("dry-run", false, "Show what would be scanned without actually scanning")
-	scanCmd.Flags().Duration("timeout", 5*time.Minute, "Timeout for scan operation")
-	scanCmd.Flags().Int("concurrency", 10, "Number of concurrent operations")
-	scanCmd.Flags().Int("batch-size", 5, "Number of scanners to run in each batch")
-	scanCmd.Flags().Bool("no-cache", false, "Disable caching for this scan")
-	scanCmd.Flags().BoolP("quiet", "q", false, "Suppress progress output")
+	scanCmd.Flags().Duration("timeout", 5*time.Minute, "Timeout for the whole scan (overrides scanning.timeout)")
+	scanCmd.Flags().Int("concurrency", 10, "Maximum concurrent chart-repo lookups per scanner (overrides scanning.concurrency)")
+	scanCmd.Flags().Int("batch-size", 5, "Number of scanners to run in each batch (overrides scanning.batch_size)")
+	scanCmd.Flags().BoolP("quiet", "q", false, "Suppress log lines and table notes (errors are still printed)")
 	scanCmd.Flags().BoolP("verbose", "v", false, "Verbose output with debug information")
 	scanCmd.Flags().StringSliceP("namespace", "n", nil, "Restrict scan to specific namespaces (comma-separated or repeated). Defaults to cluster-wide.")
 	scanCmd.Flags().String("gitops", "", "Scan a single GitOps source exclusively (argocd, flux, none). Implies --type=''; pass --type explicitly to combine.")

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -52,6 +53,23 @@ func NewHelmClient() *HelmClient {
 	}
 }
 
+// ErrChartNotFound is returned (wrapped) by GetChartVersions when the
+// repository's index.yaml was read successfully but does not list the
+// requested chart.
+var ErrChartNotFound = errors.New("chart not found in repository")
+
+// HTTPStatusError is returned (wrapped) when a repository answers with a
+// non-200 status, so callers can tell "private repo" (401/403) from
+// "missing" (404) or "broken" (5xx).
+type HTTPStatusError struct {
+	StatusCode int
+	Status     string
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("unexpected status code: %s", e.Status)
+}
+
 // IndexFile represents the structure of a Helm repository index.yaml file.
 type IndexFile struct {
 	APIVersion string                    `yaml:"apiVersion"`
@@ -74,7 +92,7 @@ func (c *HelmClient) GetChartVersions(ctx context.Context, repoURL, chartName st
 
 	chartEntries, ok := index.Entries[chartName]
 	if !ok {
-		return nil, fmt.Errorf("chart %q not found in repository %s", chartName, repoURL)
+		return nil, fmt.Errorf("%w: chart %q not found in repository %s", ErrChartNotFound, chartName, repoURL)
 	}
 
 	var versions []string
@@ -142,7 +160,7 @@ func (c *HelmClient) fetchIndexFile(ctx context.Context, repoURL string) (*Index
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %s", resp.Status)
+		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, Status: resp.Status}
 	}
 
 	var indexFile IndexFile

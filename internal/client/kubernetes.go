@@ -111,3 +111,22 @@ func extractMajorMinor(version string) string {
 	// Fallback: return as-is if parsing fails
 	return version
 }
+
+// CurrentClusterName returns the kubeconfig cluster name of the context
+// in use (honouring cfg.Context), or "" when it can't be determined. Used
+// to label scan results; never fails the scan.
+func CurrentClusterName(cfg *config.ClusterConfig) string {
+	loadingRules, configOverrides := buildLoadingRules(cfg)
+	raw, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides).RawConfig()
+	if err != nil {
+		return ""
+	}
+	ctxName := raw.CurrentContext
+	if cfg.Context != "" {
+		ctxName = cfg.Context
+	}
+	if c, ok := raw.Contexts[ctxName]; ok && c != nil {
+		return c.Cluster
+	}
+	return ""
+}

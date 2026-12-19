@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -59,12 +60,16 @@ func (s *HelmScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Resou
 		namespaces = []string{v1.NamespaceAll}
 	}
 
+	var listErrs []error
 	for _, ns := range namespaces {
 		secrets, err := paginatedSecretList(ctx, s.kubeClient.CoreV1().Secrets(ns).List, metav1.ListOptions{
 			LabelSelector: "owner=helm",
 		})
 		if err != nil {
-			return nil, fmt.Errorf("failed to list helm secrets in namespace %s: %w", ns, err)
+			// Keep scanning the other namespaces; the coordinator reports
+			// this as a classified error alongside whatever we found.
+			listErrs = append(listErrs, &ListError{Namespace: ns, Resource: "secrets", Err: err})
+			continue
 		}
 
 		var deployed []*release.Release
@@ -83,15 +88,15 @@ func (s *HelmScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Resou
 		}
 
 		// processRelease does real network lookups (ArtifactHub, chart
-		// repo index.yaml) — run up to scanConcurrency of them at once
+		// repo index.yaml) — run up to opts.concurrency() of them at once
 		// instead of one release at a time. Decoding/status-filtering
 		// above stays sequential since it's cheap and purely local.
-		resources = append(resources, parallelMap(deployed, scanConcurrency, func(rel *release.Release) types.Resource {
+		resources = append(resources, parallelMap(deployed, opts.concurrency(), func(rel *release.Release) types.Resource {
 			return s.processRelease(ctx, rel, opts)
 		})...)
 	}
 
-	return resources, nil
+	return resources, errors.Join(listErrs...)
 }
 
 // processRelease takes a single Helm release and returns a populated Resource.
@@ -104,12 +109,14 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 		Namespace:      rel.Namespace,
 		Type:           types.ResourceTypeHelmChart,
 		CurrentVersion: currentVersionStr,
+		Chart:          chartName,
 		UpdateStatus:   types.UpdateStatusUnknown, // Default status
 	}
 
 	currentVersion, err := version.Parse(currentVersionStr)
 	if err != nil {
 		s.logger.V(1).Info("Error parsing current version for release", "release", res.Name, "version", currentVersionStr, "error", err)
+		res.StatusReason = unparseableVersionReason(currentVersionStr)
 		return res
 	}
 
@@ -120,6 +127,7 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 		versions, err := s.artifactHubClient.GetChartVersions(ctx, repoName, chartName)
 		if err != nil {
 			s.logger.V(1).Info("Error getting versions from Artifact Hub", "repo", repoName, "chart", chartName, "error", err)
+			res.StatusReason = reasonFromLookupError(err)
 			return res // Return with unknown status
 		}
 		s.analyzeVersions(&res, currentVersion, versions)
@@ -180,10 +188,19 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 			return res
 		} else {
 			s.logger.V(1).Info("Error getting versions from Artifact Hub after successful search", "repo", repoName, "chart", officialChartName, "error", err)
+			res.StatusReason = reasonFromLookupError(err)
+			return res
 		}
 	}
 
 	s.logger.V(1).Info("Could not determine repository for chart", "chart", chartName, "release", res.Name)
+	if err != nil && !errors.Is(err, client.ErrChartNotFound) {
+		// The last resort (Artifact Hub search) itself failed — we don't
+		// know whether the chart exists anywhere.
+		res.StatusReason = reasonFromLookupError(err)
+	} else {
+		res.StatusReason = types.StatusReasonRepoUnknown
+	}
 	return res
 }
 

@@ -163,7 +163,7 @@ Examples:
 
 		// Summary message for table output
 		if outputFormat == "table" && exportPath == "" {
-			output.PrintTransparencyNotes(result.Resources)
+			output.PrintTransparencyNotes(cmd.ErrOrStderr(), result.Resources)
 			if breaking > 0 {
 				fmt.Printf("\n⚠️  %d chart(s) will break on K8s %s\n", breaking, k8sVersion)
 			} else {
