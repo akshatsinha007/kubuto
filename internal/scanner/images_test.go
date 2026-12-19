@@ -87,7 +87,8 @@ func TestImageScanner_Scan(t *testing.T) {
 
 	alertmanagerResource := findResource(resources, "quay.io/prometheus/alertmanager")
 	require.NotNil(t, alertmanagerResource)
-	assert.Equal(t, "0.24.0", alertmanagerResource.LatestVersion)
+	// Reported exactly as the registry tags it, so it can be pulled as is.
+	assert.Equal(t, "v0.24.0", alertmanagerResource.LatestVersion)
 	assert.Equal(t, types.UpdateStatusMinor, alertmanagerResource.UpdateStatus)
 
 	t.Run("Image with Digest", func(t *testing.T) {

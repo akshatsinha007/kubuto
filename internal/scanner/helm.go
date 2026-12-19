@@ -211,17 +211,17 @@ func (s *HelmScanner) analyzeVersions(res *types.Resource, currentVer *semver.Ve
 	latest, latestMinor, latestPatch := version.Resolve(currentVer, availableVers)
 
 	if latest != nil {
-		res.LatestVersion = latest.String()
+		res.LatestVersion = latest.Original()
 		res.UpdateStatus = version.Compare(currentVer, latest)
 	} else {
 		res.UpdateStatus = types.UpdateStatusCurrent
 	}
 
 	if latestMinor != nil {
-		res.LatestMinor = latestMinor.String()
+		res.LatestMinor = latestMinor.Original()
 	}
 	if latestPatch != nil {
-		res.LatestPatch = latestPatch.String()
+		res.LatestPatch = latestPatch.Original()
 	}
 }
 
