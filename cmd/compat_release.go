@@ -7,9 +7,9 @@ import (
 	"github.com/akshatsinha007/kubuto/internal/config"
 	"github.com/akshatsinha007/kubuto/internal/engine"
 	"github.com/akshatsinha007/kubuto/internal/errs"
+	release "github.com/akshatsinha007/kubuto/internal/helmrelease"
 	"github.com/akshatsinha007/kubuto/pkg/helm"
 	"github.com/spf13/cobra"
-	"helm.sh/helm/v3/pkg/release"
 )
 
 // compatReleaseCmd is `kubuto compat release <name> --target-k8s X`. It

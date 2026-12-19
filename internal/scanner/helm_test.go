@@ -8,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/akshatsinha007/kubuto/internal/client"
+	release "github.com/akshatsinha007/kubuto/internal/helmrelease"
 	"github.com/akshatsinha007/kubuto/pkg/types"
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
-	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/release"
 )
 
 // Helper function to create a mock release
@@ -20,8 +19,8 @@ func newMockRelease(chartName, chartVersion string, annotations map[string]strin
 	return &release.Release{
 		Name: "test-release",
 		Info: &release.Info{Status: release.StatusDeployed},
-		Chart: &chart.Chart{
-			Metadata: &chart.Metadata{
+		Chart: &release.Chart{
+			Metadata: &release.Metadata{
 				Name:        chartName,
 				Version:     chartVersion,
 				Annotations: annotations,

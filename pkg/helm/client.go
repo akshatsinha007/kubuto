@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"io"
 
-	"helm.sh/helm/v3/pkg/release"
+	release "github.com/akshatsinha007/kubuto/internal/helmrelease"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 

@@ -12,8 +12,8 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	release "github.com/akshatsinha007/kubuto/internal/helmrelease"
 	"github.com/go-logr/logr"
-	"helm.sh/helm/v3/pkg/release"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
