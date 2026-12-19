@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "kubuto://schema/scan-result",
+  "title": "Kubuto scan result",
+  "description": "Output of `kubuto scan -o json` and the scan_cluster MCP tool. Fields are only ever added (as optional), never renamed or removed.",
+  "type": "object",
+  "required": ["metadata", "resources", "statistics"],
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "timestamp": {"type": "string", "format": "date-time", "description": "When the scan started (UTC)."},
+        "duration": {"type": "string", "description": "How long the scan took, e.g. \"1.2s\"."},
+        "cluster_name": {"type": "string", "description": "kubeconfig cluster name of the context scanned."},
+        "kubuto_version": {"type": "string"},
+        "namespaces": {"type": "array", "items": {"type": "string"}, "description": "Namespaces the scan was restricted to; empty means cluster-wide."},
+        "scan_types": {"type": "array", "items": {"type": "string", "enum": ["helm", "image", "argocd", "flux"]}, "description": "Scanners that ran."}
+      }
+    },
+    "resources": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/resource"}
+    },
+    "statistics": {
+      "type": "object",
+      "properties": {
+        "total_resources": {"type": "integer"},
+        "current_resources": {"type": "integer"},
+        "updates_available": {"type": "integer", "description": "Rows with a known newer version (patch, minor, major, deprecated, digest update). Unknown rows are not counted."},
+        "unknown_resources": {"type": "integer", "description": "Rows whose latest version could not be determined; see each row's status_reason."},
+        "security_issues": {"type": "integer"},
+        "failed_scans": {"type": "integer", "description": "Scanners that hit at least one error; see errors."}
+      }
+    },
+    "errors": {
+      "type": "array",
+      "description": "Present when some scanners failed. The rows that were found are still returned.",
+      "items": {"$ref": "#/$defs/error"}
+    }
+  },
+  "$defs": {
+    "resource": {
+      "type": "object",
+      "required": ["id", "name", "namespace", "type", "update_status"],
+      "properties": {
+        "id": {"type": "string", "description": "Stable row id: type/namespace/name (images add workload/container)."},
+        "name": {"type": "string", "description": "Helm release, ArgoCD Application, Flux HelmRelease or image name."},
+        "namespace": {"type": "string"},
+        "type": {"type": "string", "enum": ["helm-chart", "container-image", "argocd-application", "flux-helmrelease", "flux-gitrepository"]},
+        "chart": {"type": "string", "description": "Chart name the row resolves to; may differ from name."},
+        "current_version": {"type": "string"},
+        "latest_version": {"type": "string", "description": "Highest stable version found; empty when unknown or already current."},
+        "latest_minor": {"type": "string", "description": "Highest version within the current major."},
+        "latest_patch": {"type": "string", "description": "Highest version within the current minor."},
+        "repository": {"type": "string"},
+        "update_status": {"type": "string", "enum": ["current", "patch-available", "minor-available", "major-available", "unknown", "deprecated", "digest-update-available", "pinned-digest"]},
+        "status_reason": {"type": "string", "description": "Why a row is unknown. Known values: oci_not_supported, private_repo, git_pinned, repo_unreachable, chart_not_in_repo, repo_unknown, version_unparseable, version_range, source_not_found, not_a_chart_repo. New values may be added."},
+        "security_risk": {"type": "string", "description": "Reserved; not computed yet, so omitted."},
+        "confidence": {"type": "number", "description": "Reserved; not computed yet, so omitted."},
+        "labels": {"type": ["object", "null"], "additionalProperties": {"type": "string"}, "description": "For images: workload and container."},
+        "annotations": {"type": ["object", "null"], "additionalProperties": {"type": "string"}},
+        "last_checked": {"type": "string", "format": "date-time"},
+        "compat_status": {"type": "string", "enum": ["compatible", "incompatible", "deprecated", "unknown", "needs-gitops"]},
+        "target_version": {"type": "string", "description": "Kubernetes version a compat check was made against."},
+        "migration_action": {"type": "string"},
+        "compat_stale": {"type": "boolean"},
+        "compat_source": {"type": "string"},
+        "compat_error": {"type": "string"},
+        "destination_server": {"type": "string", "description": "ArgoCD destination cluster (server URL or name)."},
+        "destination_namespace": {"type": "string"},
+        "generated_by": {"type": "string", "description": "ArgoCD ApplicationSet that generated the Application."}
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message", "retryable"],
+      "properties": {
+        "code": {"type": "string", "enum": ["CLUSTER_UNREACHABLE", "FORBIDDEN", "INVALID_INPUT", "REPO_UNREACHABLE", "AUTH_REQUIRED", "ENGINE_UNAVAILABLE", "RATE_LIMITED", "PARTIAL_RESULT", "TIMEOUT", "INTERNAL"]},
+        "message": {"type": "string", "description": "Human-readable; credentials are redacted."},
+        "scanner": {"type": "string"},
+        "namespace": {"type": "string", "description": "Empty means cluster-wide."},
+        "resource": {"type": "string", "description": "Kind of object that could not be listed, e.g. applications.argoproj.io."},
+        "retryable": {"type": "boolean"},
+        "retry_after_seconds": {"type": "integer"}
+      }
+    }
+  }
+}
