@@ -342,3 +342,41 @@ func containsHelper(s, substr string) bool {
 	}
 	return false
 }
+
+// TestParseChartYaml_FlushLeftDependencies covers the Bitnami-style
+// layout (list items not indented under `dependencies:`), which the old
+// line scanner mis-read: it found no dependencies and reported the last
+// dependency's version as the chart's own.
+func TestParseChartYaml_FlushLeftDependencies(t *testing.T) {
+	content := []byte(`apiVersion: v2
+name: umbrella
+version: 1.2.0
+dependencies:
+- name: redis
+  version: 18.0.0
+  repository: https://charts.bitnami.com/bitnami
+  tags:
+  - cache
+  - data
+- name: podinfo
+  version: 6.5.0
+  repository: https://stefanprodan.github.io/podinfo
+  condition: podinfo.enabled
+`)
+	chart, err := parseChartYaml(content)
+	if err != nil {
+		t.Fatalf("parseChartYaml() error: %v", err)
+	}
+	if chart.Version != "1.2.0" {
+		t.Errorf("version = %q, want 1.2.0", chart.Version)
+	}
+	if len(chart.Dependencies) != 2 {
+		t.Fatalf("dependencies = %d, want 2", len(chart.Dependencies))
+	}
+	if d := chart.Dependencies[0]; d.Name != "redis" || d.Version != "18.0.0" || d.Tags != "cache,data" {
+		t.Errorf("dep[0] = %+v", d)
+	}
+	if d := chart.Dependencies[1]; d.Condition != "podinfo.enabled" {
+		t.Errorf("dep[1] = %+v", d)
+	}
+}
