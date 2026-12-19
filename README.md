@@ -11,13 +11,13 @@
 
 ```
 $ kubuto scan --all
-+----------------+-----------+--------------------+-----------------+--------+------------------+
-| NAME           | NAMESPACE | TYPE               | CURRENT VERSION | LATEST | STATUS           |
-+----------------+-----------+--------------------+-----------------+--------+------------------+
-| ingress-nginx  | default   | helm-chart         | 4.10.0          | 4.15.1 | minor-available  |
-| cert-manager   | argocd    | argocd-application | v1.15.3         | v1.21.2| minor-available  |
-| kf-alb         | utils     | helm-chart         | 3.5.0           |        | current          |
-+----------------+-----------+--------------------+-----------------+--------+------------------+
++----------------+-----------+--------------------+-----------------+---------+------------------+
+| NAME           | NAMESPACE | TYPE               | CURRENT VERSION | LATEST  | STATUS           |
++----------------+-----------+--------------------+-----------------+---------+------------------+
+| ingress-nginx  | default   | helm-chart         | 4.10.0          | 4.15.1  | minor-available  |
+| cert-manager   | argocd    | argocd-application | v1.15.3         | v1.21.2 | minor-available  |
+| kf-alb         | utils     | helm-chart         | 3.5.0           |         | current          |
++----------------+-----------+--------------------+-----------------+---------+------------------+
 ```
 
 ## Install
