@@ -26,7 +26,15 @@ internal/
   client/              Thin wrappers around k8s/helm/git clients.
   output/              Table/JSON/YAML rendering, filtering, sorting.
   config/              Viper-backed config loading.
+  errs/                Error codes, exit codes, k8s error classification,
+                        credential redaction.
+  compat/              Engine compat checks over scanned rows (used by
+                        `compat cluster` and the MCP server).
+  mcp/                 `kubuto mcp`: stdio MCP server and its tools.
 pkg/
+  api/                 Scan(ctx, Options): the one scan entry point shared
+                        by `kubuto scan` and the MCP server. Also the
+                        published JSON Schema (api/schema/).
   types/resource.go    The Resource struct every scanner emits — this
                         is the JSON/YAML output contract.
 ```
@@ -44,7 +52,15 @@ sync.
 
 - **New `types.Resource` fields must be `omitempty`.** The JSON/YAML
   shape is a documented contract (see `README.md`); additive fields are
-  safe, anything else isn't.
+  safe, anything else isn't. Give every field matching `json` and `yaml`
+  tags, add it to `pkg/api/schema/scan-result.schema.json` (a test
+  fails otherwise), and update the golden file with
+  `go test ./pkg/api -run Golden -update`.
+- **Errors carry a code.** Return `*errs.Error` (or a `ListError` from a
+  scanner) rather than bare `fmt.Errorf` at command boundaries; the code
+  decides the exit code and is what agents act on. Never rename a code.
+- **Stdout is data.** Logs, notes and warnings go to stderr; in
+  `kubuto mcp` stdout is the protocol stream.
 - **Test files live next to the code they cover**, named for what
   they test (`argocd_destination_test.go`, `flux_chartref_test.go`),
   not for the PR or issue that introduced them.
