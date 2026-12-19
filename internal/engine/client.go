@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -273,7 +274,8 @@ func (c *Client) getCompat(ctx context.Context, chartName, chartVersion, k8sVers
 		}
 	}
 
-	url := fmt.Sprintf("%s/api/v1/charts/%s/compat?version=%s&k8s=%s", c.baseURL, chartName, chartVersion, k8sVersion)
+	url := fmt.Sprintf("%s/api/v1/charts/%s/compat?version=%s&k8s=%s", c.baseURL,
+		neturl.PathEscape(chartName), neturl.QueryEscape(chartVersion), neturl.QueryEscape(k8sVersion))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -334,7 +336,8 @@ func (c *Client) GetRecommendedVersion(ctx context.Context, chartName, k8sVersio
 		}
 	}
 
-	url := fmt.Sprintf("%s/api/v1/charts/%s/recommend?k8s=%s", c.baseURL, chartName, k8sVersion)
+	url := fmt.Sprintf("%s/api/v1/charts/%s/recommend?k8s=%s", c.baseURL,
+		neturl.PathEscape(chartName), neturl.QueryEscape(k8sVersion))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err

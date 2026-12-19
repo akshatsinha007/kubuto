@@ -48,10 +48,20 @@ func TestApplyClusterCompatResult_NotTrackedMigrationAction(t *testing.T) {
 
 	breaking := applyClusterCompatResult(res, resp, "1.31")
 
-	// Matches the pre-existing behavior this function preserves: any
-	// !Compatible response marks the resource Incompatible — only the
-	// MigrationAction text distinguishes no_data/not_tracked/other.
-	assert.True(t, breaking)
-	assert.Equal(t, types.CompatStatusIncompatible, res.CompatStatus)
+	// "not tracked" means the engine has no verdict: unknown, and not
+	// counted as breaking (it used to be reported as incompatible).
+	assert.False(t, breaking)
+	assert.Equal(t, types.CompatStatusUnknown, res.CompatStatus)
 	assert.Contains(t, res.MigrationAction, "not tracked")
+}
+
+func TestApplyClusterCompatResult_UsesChartNameNotReleaseName(t *testing.T) {
+	res := &types.Resource{Name: "argo-cert-manager", Chart: "cert-manager", CurrentVersion: "1.0.0"}
+	resp := &engine.CompatResponse{Compatible: false, Status: "no_data"}
+
+	breaking := applyClusterCompatResult(res, resp, "1.31")
+
+	assert.False(t, breaking)
+	assert.Equal(t, types.CompatStatusUnknown, res.CompatStatus)
+	assert.Equal(t, "no compatibility data for cert-manager 1.0.0", res.MigrationAction)
 }
