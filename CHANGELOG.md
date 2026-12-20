@@ -27,7 +27,7 @@
 - A scan that can't read the cluster now fails (exit 3) instead of printing an empty table with exit 0. ArgoCD and Flux list errors are reported instead of being swallowed.
 - ArgoCD git sources: Chart.yaml is parsed with a real YAML parser (flush-left dependency lists were mis-read).
 - `compat cluster` checks chart names (not release names), reports `unknown` (not `incompatible`) for charts the engine doesn't track, and URL-escapes names and versions.
-- ArgoCD: a range or wildcard `targetRevision` (`18.*`) reports the version the controller resolved it to (`status.sync.revision(s)`). Schemeless OCI chart sources (`repoURL: registry-1.docker.io/bitnamicharts`) report `oci_not_supported`.
+- ArgoCD: a range or wildcard `targetRevision` (`18.*`) reports the version the controller resolved it to (`status.sync.revision(s)`). Schemeless OCI chart sources (`repoURL: registry-1.docker.io/bitnamicharts`) report `oci_not_supported`. Git-source charts with no dependencies report `not_a_chart_repo` instead of a bare `unknown`.
 - Flux: the current version and chart name come from what helm-controller deployed (`status.history`, or `status.lastAppliedRevision` on v2beta1), so ranges, `chartRef` and git-path charts report the real chart. Charts built from a GitRepository or Bucket report `not_a_chart_repo`.
 - `scan --all` lists each Flux-managed Helm release once (as the Flux row), not twice.
 - Image scan also covers CronJobs, Jobs and standalone Pods (a Pod or Job owned by a scanned workload is not repeated); rows carry a `workload_kind` label. Listing them needs read access to pods, jobs and cronjobs.

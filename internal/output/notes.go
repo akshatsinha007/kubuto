@@ -79,7 +79,7 @@ var otherReasonNotes = []struct {
 	{types.StatusReasonVersionUnparseable, "current version is not a semantic version"},
 	{types.StatusReasonFloatingTag, "image uses a floating tag such as latest; pin a version to check it"},
 	{types.StatusReasonVersionRange, "version is a range, not a single version"},
-	{types.StatusReasonNotAChartRepo, "source is not a Helm chart repository"},
+	{types.StatusReasonNotAChartRepo, "chart is built from a git repo or bucket, not published in a Helm repository"},
 }
 
 // PrintTransparencyNotes writes each note from TransparencyNotes to w

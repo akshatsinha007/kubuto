@@ -83,6 +83,19 @@ func TestTransparencyNotes_FromStatusReason(t *testing.T) {
 	}
 }
 
+func TestTransparencyNotes_NotAChartRepo(t *testing.T) {
+	resources := []types.Resource{
+		{Name: "a", StatusReason: types.StatusReasonNotAChartRepo},
+	}
+	notes := TransparencyNotes(resources)
+	if len(notes) != 1 {
+		t.Fatalf("expected 1 note, got %d: %v", len(notes), notes)
+	}
+	if want := "1 row(s) unknown: chart is built from a git repo or bucket, not published in a Helm repository (not_a_chart_repo)."; notes[0] != want {
+		t.Errorf("note = %q, want %q", notes[0], want)
+	}
+}
+
 func TestTransparencyNotes_Prerelease(t *testing.T) {
 	resources := []types.Resource{
 		{Name: "a", CurrentVersion: "1.0.0", LatestPrerelease: "2.0.0-rc.1"},

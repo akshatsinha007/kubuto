@@ -495,6 +495,10 @@ func (s *ArgoCDScanner) processGitSource(ctx context.Context, app unstructured.U
 	umbrella.CurrentVersion = chartYaml.Version
 
 	if len(chartYaml.Dependencies) == 0 {
+		// The chart is built from the git repo itself; there is no
+		// upstream Helm repository index to compare its version against,
+		// so say that explicitly instead of leaving a bare "unknown".
+		umbrella.StatusReason = types.StatusReasonNotAChartRepo
 		s.logger.V(1).Info("No dependencies in Chart.yaml", "app", name)
 		return []types.Resource{umbrella}, nil
 	}
