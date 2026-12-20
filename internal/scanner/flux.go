@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"strings"
 
 	"github.com/go-logr/logr"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -254,12 +256,29 @@ func (s *FluxScanner) processHelmRelease(ctx context.Context, release unstructur
 	// of the inline spec.chart.spec block, introduced specifically for
 	// OCI-based charts). Only consulted when the inline shape didn't give
 	// us a chart name — whichever shape is actually set wins.
+	chartNameFromRef := false
 	if chartName == "" {
 		if refChart, refVersion, refRepo, refDisplay, ok := s.resolveChartRef(ctx, release, ns); ok {
 			chartName = refChart
 			chartVersion = refVersion
 			repoURL = refRepo
 			repoDisplay = refDisplay
+			// An OCIRepository has no chart name of its own; the name
+			// resolveChartRef derived is a guess the deployed record beats.
+			chartNameFromRef = chartRefKind(release) == "OCIRepository"
+		}
+	}
+
+	// What helm-controller actually installed. spec.chart.spec.version
+	// may be a range (`18.x`), and a chartRef or git-path chart has no
+	// usable version or name in spec at all; the controller's record of
+	// the deployed chart is the real answer when it has one.
+	if snap, ok := fluxDeployedSnapshot(release); ok {
+		if snap.ChartVersion != "" {
+			chartVersion = snap.ChartVersion
+		}
+		if snap.ChartName != "" && (chartName == "" || chartNameFromRef || strings.Contains(chartName, "/")) {
+			chartName = snap.ChartName
 		}
 	}
 
@@ -277,6 +296,7 @@ func (s *FluxScanner) processHelmRelease(ctx context.Context, release unstructur
 		Namespace:      installNamespace,
 		Type:           types.ResourceTypeFluxRelease,
 		CurrentVersion: chartVersion,
+		Chart:          chartName,
 		Repository:     repoDisplay,
 		UpdateStatus:   types.UpdateStatusUnknown,
 	}
@@ -302,6 +322,14 @@ func (s *FluxScanner) processHelmRelease(ctx context.Context, release unstructur
 		// The HelmRelease points at a source object we couldn't find
 		// (or couldn't read) — more specific than "repo unknown".
 		res.StatusReason = types.StatusReasonSourceNotFound
+	}
+
+	if sourceKind == "GitRepository" || sourceKind == "Bucket" {
+		// The chart is built from a path in a git repo or bucket. Its
+		// URL may well be http(s), but it serves no index.yaml, so there
+		// is no "latest" to look up.
+		res.StatusReason = types.StatusReasonNotAChartRepo
+		return res
 	}
 
 	ResolveLatestFromIndex(ctx, s.helmClient, s.logger, &res, repoURL, chartName, chartVersion)
@@ -456,12 +484,55 @@ func (s *FluxScanner) resolveChartRef(ctx context.Context, release unstructured.
 			// fake pinned version.
 			version, _, _ = unstructured.NestedString(obj.Object, "spec", "ref", "semver")
 		}
-		// OCIRepository has no chart-name field of its own (the chart
-		// identity is implicit in spec.url) — use the chartRef's own
-		// referenced-object name as a stand-in identifier, same spirit
-		// as this file's existing "Kind:ns/name" placeholder pattern.
-		return refName, version, url, url, true
+		// OCIRepository has no chart-name field of its own: the chart is
+		// the last path element of spec.url (oci://ghcr.io/org/charts/web
+		// holds the chart "web"). The deployed record in status.history
+		// replaces this guess when helm-controller has written one.
+		return path.Base(strings.TrimSuffix(url, "/")), version, url, url, true
 	}
 
 	return "", "", "", "", false
+}
+
+// fluxSnapshot is helm-controller's record of a release it installed.
+type fluxSnapshot struct {
+	ReleaseName      string
+	ReleaseNamespace string
+	ChartName        string
+	ChartVersion     string
+}
+
+// fluxDeployedSnapshot reads what helm-controller says is installed.
+//
+// HelmRelease v2 keeps status.history newest first; the first entry with
+// status "deployed" is the release currently running (a failed upgrade
+// sits in front of it until it is remediated). v2beta1 only records the
+// chart version, in status.lastAppliedRevision.
+func fluxDeployedSnapshot(release unstructured.Unstructured) (fluxSnapshot, bool) {
+	history, _, _ := unstructured.NestedSlice(release.Object, "status", "history")
+	for _, raw := range history {
+		entry, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if status, _ := entry["status"].(string); status != "deployed" {
+			continue
+		}
+		snap := fluxSnapshot{}
+		snap.ReleaseName, _ = entry["name"].(string)
+		snap.ReleaseNamespace, _ = entry["namespace"].(string)
+		snap.ChartName, _ = entry["chartName"].(string)
+		snap.ChartVersion, _ = entry["chartVersion"].(string)
+		return snap, snap.ChartVersion != "" || snap.ChartName != ""
+	}
+	if rev, _, _ := unstructured.NestedString(release.Object, "status", "lastAppliedRevision"); rev != "" {
+		return fluxSnapshot{ChartVersion: rev}, true
+	}
+	return fluxSnapshot{}, false
+}
+
+// chartRefKind is the kind of object spec.chartRef points at, or "".
+func chartRefKind(release unstructured.Unstructured) string {
+	kind, _, _ := unstructured.NestedString(release.Object, "spec", "chartRef", "kind")
+	return kind
 }
