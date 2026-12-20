@@ -273,7 +273,8 @@ func (s *FluxScanner) processHelmRelease(ctx context.Context, release unstructur
 	// may be a range (`18.x`), and a chartRef or git-path chart has no
 	// usable version or name in spec at all; the controller's record of
 	// the deployed chart is the real answer when it has one.
-	if snap, ok := fluxDeployedSnapshot(release); ok {
+	snap, hasSnap := fluxDeployedSnapshot(release)
+	if hasSnap {
 		if snap.ChartVersion != "" {
 			chartVersion = snap.ChartVersion
 		}
@@ -313,6 +314,8 @@ func (s *FluxScanner) processHelmRelease(ctx context.Context, release unstructur
 	if ref := remoteKubeConfigRef(release); ref != "" {
 		res.DestinationServer = fmt.Sprintf("remote (kubeconfig: %s)", ref)
 		res.DestinationNamespace = installNamespace
+	} else {
+		res.ManagedRelease = fluxHelmReleaseKey(release, installNamespace, snap)
 	}
 
 	// Resolve LatestVersion via direct index.yaml fetch — same path
@@ -535,4 +538,27 @@ func fluxDeployedSnapshot(release unstructured.Unstructured) (fluxSnapshot, bool
 func chartRefKind(release unstructured.Unstructured) string {
 	kind, _, _ := unstructured.NestedString(release.Object, "spec", "chartRef", "kind")
 	return kind
+}
+
+// fluxHelmReleaseKey is "<namespace>/<name>" of the Helm release that
+// helm-controller manages for this HelmRelease. The deployed snapshot
+// names it exactly; otherwise it follows helm-controller's rule:
+// spec.releaseName, else "<targetNamespace>-<name>" when a target
+// namespace is set, else the HelmRelease's own name.
+func fluxHelmReleaseKey(release unstructured.Unstructured, installNamespace string, snap fluxSnapshot) string {
+	if snap.ReleaseName != "" {
+		ns := snap.ReleaseNamespace
+		if ns == "" {
+			ns = installNamespace
+		}
+		return ns + "/" + snap.ReleaseName
+	}
+	name, _, _ := unstructured.NestedString(release.Object, "spec", "releaseName")
+	if name == "" {
+		name = release.GetName()
+		if target, _, _ := unstructured.NestedString(release.Object, "spec", "targetNamespace"); target != "" {
+			name = target + "-" + name
+		}
+	}
+	return installNamespace + "/" + name
 }

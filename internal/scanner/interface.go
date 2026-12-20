@@ -146,11 +146,54 @@ func (sc *ScanCoordinator) ExecuteScans(ctx context.Context, opts ScanOptions) (
 	}
 
 	result := &types.ScanResult{
-		Resources: allResources,
+		Resources: dropManagedHelmDuplicates(allResources),
 		Errors:    allErrors,
 		// Metadata and the rest of Statistics are populated by the caller.
 	}
 	result.Statistics.FailedScans = failed
 
 	return result, nil
+}
+
+// dropManagedHelmDuplicates removes helm-chart rows for Helm releases
+// that a GitOps row in the same scan already reports. Flux helm-controller
+// installs ordinary Helm releases, so `kubuto scan --all` would otherwise
+// list each Flux-managed release twice. The GitOps row is kept because it
+// knows the real source; if it could not find a latest version and the
+// Helm row did, for the same chart and version, it takes that answer.
+func dropManagedHelmDuplicates(resources []types.Resource) []types.Resource {
+	managed := make(map[string]int)
+	for i, r := range resources {
+		if r.ManagedRelease != "" {
+			managed[r.ManagedRelease] = i
+		}
+	}
+	if len(managed) == 0 {
+		return resources
+	}
+	duplicate := make([]bool, len(resources))
+	for j, r := range resources {
+		if r.Type != types.ResourceTypeHelmChart {
+			continue
+		}
+		i, ok := managed[r.Namespace+"/"+r.Name]
+		if !ok {
+			continue
+		}
+		duplicate[j] = true
+		owner := &resources[i]
+		if owner.LatestVersion == "" && r.LatestVersion != "" &&
+			owner.Chart == r.Chart && owner.CurrentVersion == r.CurrentVersion {
+			owner.LatestVersion, owner.LatestMinor, owner.LatestPatch = r.LatestVersion, r.LatestMinor, r.LatestPatch
+			owner.UpdateStatus = r.UpdateStatus
+			owner.StatusReason = ""
+		}
+	}
+	out := make([]types.Resource, 0, len(resources))
+	for j, r := range resources {
+		if !duplicate[j] {
+			out = append(out, r)
+		}
+	}
+	return out
 }

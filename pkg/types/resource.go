@@ -74,6 +74,12 @@ type Resource struct {
 	// ApplicationSet-generated). Empty for non-ArgoCD resource types and
 	// for standalone Applications.
 	GeneratedBy string `json:"generated_by,omitempty" yaml:"generated_by,omitempty"`
+
+	// ManagedRelease is "<namespace>/<name>" of the Helm release a GitOps
+	// row installs on the scanned cluster (Flux helm-controller writes
+	// ordinary Helm release records). The scan uses it to drop the
+	// duplicate helm-chart row for the same release; it is not output.
+	ManagedRelease string `json:"-" yaml:"-"`
 }
 
 type ResourceType string
