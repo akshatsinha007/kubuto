@@ -42,6 +42,13 @@ some scanners failed).`,
 	// Errors are printed once, by Execute, without the usage text.
 	SilenceUsage:  true,
 	SilenceErrors: true,
+	// Bare `kubuto` did nothing yet exited 0, which reads as success to
+	// a script or agent. It now prints the usage to stderr and exits 2;
+	// `kubuto --help` still exits 0.
+	RunE: func(cmd *cobra.Command, args []string) error {
+		fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
+		return errs.InvalidInput("no command given (try kubuto scan, or kubuto --help)")
+	},
 }
 
 // exitStatus ends the process with a code after the command has already

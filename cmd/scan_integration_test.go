@@ -365,3 +365,17 @@ func TestScanIntegration_ContextFlag(t *testing.T) {
 	require.Equal(t, errs.ExitOK, code, "stderr: %s", stderr)
 	assert.Contains(t, stdout, `"cluster_name": "fake"`)
 }
+
+func TestBareKubutoExitsInvalidInput(t *testing.T) {
+	code, stdout, stderr := runKubuto(t)
+	assert.Equal(t, errs.ExitInvalid, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "Usage:")
+	assert.Contains(t, stderr, "no command given")
+
+	code, _, _ = runKubuto(t, "--help")
+	assert.Equal(t, errs.ExitOK, code, "--help still succeeds")
+
+	code, _, stderr = runKubuto(t, "no-such-command")
+	assert.Equal(t, errs.ExitInvalid, code, "stderr: %s", stderr)
+}
