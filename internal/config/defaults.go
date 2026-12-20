@@ -26,8 +26,10 @@ func GetDefaultConfig() *Config {
 				Flux:   true,
 			},
 			Concurrency: 10,
-			Timeout:     60 * time.Second,
-			BatchSize:   5,
+			// Matches the `scan --timeout` flag default; the scan honours
+			// this value whenever the flag isn't set.
+			Timeout:   5 * time.Minute,
+			BatchSize: 5,
 			Helm: HelmConfig{
 				IncludePrivateRepos: false,
 			},
@@ -116,6 +118,7 @@ func LoadConfig(path string) (*Config, error) {
 	v.SetDefault("engine.api_key", defaults.Engine.APIKey)
 	v.SetDefault("scanning.concurrency", defaults.Scanning.Concurrency)
 	v.SetDefault("scanning.timeout", defaults.Scanning.Timeout)
+	v.SetDefault("scanning.batch_size", defaults.Scanning.BatchSize)
 	v.SetDefault("scanning.argocd.enabled", defaults.Scanning.ArgoCD.Enabled)
 	v.SetDefault("scanning.argocd.namespace", defaults.Scanning.ArgoCD.Namespace)
 	v.SetDefault("scanning.argocd.fetch_method", defaults.Scanning.ArgoCD.FetchMethod)

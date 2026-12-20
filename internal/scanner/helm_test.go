@@ -8,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/akshatsinha007/kubuto/internal/client"
+	release "github.com/akshatsinha007/kubuto/internal/helmrelease"
 	"github.com/akshatsinha007/kubuto/pkg/types"
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
-	"helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/release"
 )
 
 // Helper function to create a mock release
@@ -20,8 +19,8 @@ func newMockRelease(chartName, chartVersion string, annotations map[string]strin
 	return &release.Release{
 		Name: "test-release",
 		Info: &release.Info{Status: release.StatusDeployed},
-		Chart: &chart.Chart{
-			Metadata: &chart.Metadata{
+		Chart: &release.Chart{
+			Metadata: &release.Metadata{
 				Name:        chartName,
 				Version:     chartVersion,
 				Annotations: annotations,
@@ -82,6 +81,53 @@ func TestProcessRelease(t *testing.T) {
 		resource := scanner.processRelease(context.Background(), rel, ScanOptions{})
 		assert.Equal(t, "2.0.0", resource.LatestVersion)
 		assert.Equal(t, types.UpdateStatusMajor, resource.UpdateStatus)
+	})
+
+	// Test case 4: Source repo fails and Artifact Hub fallback misses — the
+	// source repo's error and URL must survive, not become repo_unknown.
+	t.Run("Source repo 401 keeps private_repo reason", func(t *testing.T) {
+		source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer source.Close()
+		ah := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"packages": []}`)
+		}))
+		defer ah.Close()
+
+		ahClient := client.NewArtifactHubClient()
+		ahClient.BaseURL = ah.URL
+		helmClient := client.NewHelmClient()
+		helmClient.HTTPClient = source.Client()
+
+		scanner := NewHelmScanner(nil, ahClient, helmClient, logr.Discard())
+		rel := newMockRelease("private-chart", "1.0.0", nil, []string{source.URL})
+
+		resource := scanner.processRelease(context.Background(), rel, ScanOptions{})
+		assert.Equal(t, types.StatusReasonPrivateRepo, resource.StatusReason)
+		assert.Equal(t, source.URL, resource.Repository)
+	})
+
+	t.Run("Unreachable source repo keeps repo_unreachable reason", func(t *testing.T) {
+		source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		sourceURL := source.URL
+		source.Close()
+		ah := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"packages": []}`)
+		}))
+		defer ah.Close()
+
+		ahClient := client.NewArtifactHubClient()
+		ahClient.BaseURL = ah.URL
+		helmClient := client.NewHelmClient()
+		helmClient.HTTPClient = &http.Client{}
+
+		scanner := NewHelmScanner(nil, ahClient, helmClient, logr.Discard())
+		rel := newMockRelease("unreachable-chart", "1.0.0", nil, []string{sourceURL})
+
+		resource := scanner.processRelease(context.Background(), rel, ScanOptions{})
+		assert.Equal(t, types.StatusReasonRepoUnreachable, resource.StatusReason)
+		assert.Equal(t, sourceURL, resource.Repository)
 	})
 
 	// Test case 3: Found via sources field

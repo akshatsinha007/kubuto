@@ -553,3 +553,36 @@ func TestRateLimitError(t *testing.T) {
 	assert.Contains(t, err.Error(), "rate limit exceeded")
 	assert.Contains(t, err.Error(), "Too many requests")
 }
+
+func TestGetCompat_EscapesChartAndVersion(t *testing.T) {
+	var gotPath, gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.EscapedPath(), r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"chart":"x","status":"found","compatible":true}`))
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL, "key", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CheckCompatNoCache(context.Background(), "app/ingress-nginx", ">=18.0.0 <19.0.0", "1.33"); err != nil {
+		t.Fatalf("CheckCompat: %v", err)
+	}
+	if gotPath != "/api/v1/charts/app%2Fingress-nginx/compat" {
+		t.Errorf("path = %q", gotPath)
+	}
+	if gotQuery != "version=%3E%3D18.0.0+%3C19.0.0&k8s=1.33" {
+		t.Errorf("query = %q", gotQuery)
+	}
+}
+
+func TestClassify(t *testing.T) {
+	if e := Classify(&RateLimitError{RetryAfter: 7 * time.Second, Message: "slow"}); e.Code != "RATE_LIMITED" || e.RetryAfter != 7*time.Second {
+		t.Errorf("rate limit -> %s %v", e.Code, e.RetryAfter)
+	}
+	if _, err := New("http://x", "", time.Second); Classify(err).Code != "AUTH_REQUIRED" {
+		t.Errorf("missing key should be AUTH_REQUIRED, got %s", Classify(err).Code)
+	}
+}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/akshatsinha007/kubuto/internal/config"
 	"github.com/akshatsinha007/kubuto/internal/engine"
+	"github.com/akshatsinha007/kubuto/internal/errs"
 	"github.com/spf13/cobra"
 )
 
@@ -60,15 +61,15 @@ func runCompatChart(cmd *cobra.Command, args []string) error {
 	chartName := args[0]
 
 	if chartVersion == "" {
-		return fmt.Errorf("--version is required")
+		return errs.InvalidInput("--version is required")
 	}
 	if targetK8s == "" {
-		return fmt.Errorf("--target-k8s is required")
+		return errs.InvalidInput("--target-k8s is required")
 	}
 
 	cfg, err := config.LoadConfig(cfgFile)
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+		return errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to load config: %v", err), err)
 	}
 	if engineURL != "" {
 		cfg.Engine.URL = engineURL
@@ -76,7 +77,7 @@ func runCompatChart(cmd *cobra.Command, args []string) error {
 
 	engineClient, err := engine.New(cfg.Engine.URL, cfg.Engine.APIKey, cfg.Engine.Timeout)
 	if err != nil {
-		return fmt.Errorf("failed to create engine client: %w", err)
+		return engine.Classify(err)
 	}
 
 	if err := engineClient.HealthCheck(cmd.Context()); err != nil {
@@ -94,7 +95,7 @@ func runCompatChart(cmd *cobra.Command, args []string) error {
 		resp, err = engineClient.CheckCompat(cmd.Context(), chartName, chartVersion, targetK8s)
 	}
 	if err != nil {
-		return fmt.Errorf("engine error: %w", err)
+		return engine.Classify(err)
 	}
 
 	// Best-effort discovery telemetry, same as compat release — but this

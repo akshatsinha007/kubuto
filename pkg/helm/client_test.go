@@ -9,8 +9,7 @@ import (
 	"fmt"
 	"testing"
 
-	helmchart "helm.sh/helm/v3/pkg/chart"
-	"helm.sh/helm/v3/pkg/release"
+	release "github.com/akshatsinha007/kubuto/internal/helmrelease"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,8 +45,8 @@ func releaseSecret(t *testing.T, name, namespace string, revision int, status re
 		Namespace: namespace,
 		Version:   revision,
 		Info:      &release.Info{Status: status},
-		Chart: &helmchart.Chart{
-			Metadata: &helmchart.Metadata{Name: name, Version: chartVersion},
+		Chart: &release.Chart{
+			Metadata: &release.Metadata{Name: name, Version: chartVersion},
 		},
 	}
 	return &corev1.Secret{

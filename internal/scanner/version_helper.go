@@ -27,22 +27,23 @@ import (
 // highest semver matching `chartName`, and writes the resolved
 // LatestVersion / LatestMinor / LatestPatch / UpdateStatus onto `res`.
 //
-// It is a no-op (returns early, leaves `res` untouched) when:
+// When it cannot resolve a latest version it leaves UpdateStatus as it
+// was (normally `unknown`) and records why in res.StatusReason:
 //
-//   - `repoURL` is empty — no source to query.
-//   - `repoURL` starts with `oci://` — OCI registries don't expose an
-//     `index.yaml`; tag enumeration would need a different lookup entirely.
-//   - `repoURL` looks like a git URL — Flux `GitRepository` sources, GitHub
-//     SSH refs, etc. aren't Helm chart repos.
-//   - `chartName` is empty — nothing to look up.
-//   - `currentVersion` fails semver parsing — comparison would be meaningless.
+//   - `repoURL` is empty → repo_unknown.
+//   - `repoURL` starts with `oci://` → oci_not_supported (OCI registries
+//     don't expose an `index.yaml`).
+//   - `repoURL` is a git URL or not http(s) → not_a_chart_repo.
+//   - `currentVersion` fails semver parsing → version_range for a
+//     constraint like `>=1.0.0 <2.0.0`, otherwise version_unparseable.
+//   - the index fetch fails → private_repo (401/403), chart_not_in_repo
+//     (index read but chart absent) or repo_unreachable (anything else).
 //
-// All failure modes are silent at info level and logged at V(1) — `scan`
-// must keep running for every other row even when one repo is broken.
+// Failures are logged at V(1) only — `scan` must keep running for every
+// other row even when one repo is broken.
 //
 // This function never imports nor calls `internal/engine`. It does not
-// authenticate, does not consume rate-limit quota, and does not need an
-// API key.
+// consume rate-limit quota and does not need an API key.
 func ResolveLatestFromIndex(
 	ctx context.Context,
 	hc *client.HelmClient,
@@ -50,10 +51,39 @@ func ResolveLatestFromIndex(
 	res *types.Resource,
 	repoURL, chartName, currentVersion string,
 ) {
+	ResolveLatestFromIndexWithAuth(ctx, hc, logger, res, repoURL, chartName, currentVersion, client.BasicAuth{})
+}
+
+// ResolveLatestFromIndexWithAuth is ResolveLatestFromIndex for a private
+// chart repository: `auth` is sent as HTTP basic auth on the index.yaml
+// fetch. Callers only pass credentials that were stored for exactly this
+// repository (see helmRepoAuth).
+func ResolveLatestFromIndexWithAuth(
+	ctx context.Context,
+	hc *client.HelmClient,
+	logger logr.Logger,
+	res *types.Resource,
+	repoURL, chartName, currentVersion string,
+	auth client.BasicAuth,
+) {
 	if hc == nil || res == nil {
 		return
 	}
-	if !isHelmIndexableRepo(repoURL) || chartName == "" || currentVersion == "" {
+	if res.Chart == "" {
+		res.Chart = chartName
+	}
+	if chartName == "" || currentVersion == "" {
+		return
+	}
+	switch {
+	case repoURL == "":
+		setReason(res, types.StatusReasonRepoUnknown)
+		return
+	case strings.HasPrefix(repoURL, "oci://"):
+		setReason(res, types.StatusReasonOCINotSupported)
+		return
+	case !isHelmIndexableRepo(repoURL):
+		setReason(res, types.StatusReasonNotAChartRepo)
 		return
 	}
 
@@ -61,13 +91,15 @@ func ResolveLatestFromIndex(
 	if err != nil {
 		logger.V(1).Info("scan: cannot parse current version, skipping latest resolution",
 			"chart", chartName, "version", currentVersion, "error", err)
+		setReason(res, unparseableVersionReason(currentVersion))
 		return
 	}
 
-	versions, err := hc.GetChartVersions(ctx, repoURL, chartName)
+	versions, err := hc.GetChartVersionsWithAuth(ctx, repoURL, chartName, auth)
 	if err != nil {
 		logger.V(1).Info("scan: failed to fetch index.yaml; LatestVersion left blank",
 			"repo", repoURL, "chart", chartName, "error", err)
+		setReason(res, reasonFromLookupError(err))
 		return
 	}
 
@@ -75,16 +107,33 @@ func ResolveLatestFromIndex(
 	latest, latestMinor, latestPatch := version.Resolve(currentVer, parsed)
 
 	if latest != nil {
-		res.LatestVersion = latest.String()
+		res.LatestVersion = latest.Original()
 		res.UpdateStatus = version.Compare(currentVer, latest)
 	} else {
 		res.UpdateStatus = types.UpdateStatusCurrent
 	}
 	if latestMinor != nil {
-		res.LatestMinor = latestMinor.String()
+		res.LatestMinor = latestMinor.Original()
 	}
 	if latestPatch != nil {
-		res.LatestPatch = latestPatch.String()
+		res.LatestPatch = latestPatch.Original()
+	}
+	floor := currentVer
+	if latest != nil {
+		floor = latest
+	}
+	if pre := version.LatestPrerelease(floor, parsed); pre != nil {
+		res.LatestPrerelease = pre.Original()
+	}
+	res.StatusReason = ""
+}
+
+// setReason records why a row stayed unresolved, without overwriting a
+// more specific reason set earlier (e.g. by a scanner that already knows
+// the source object is missing).
+func setReason(res *types.Resource, reason types.StatusReason) {
+	if res.StatusReason == "" {
+		res.StatusReason = reason
 	}
 }
 

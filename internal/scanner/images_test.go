@@ -70,8 +70,15 @@ func TestImageScanner_Scan(t *testing.T) {
 	resources, err := scanner.Scan(context.Background(), ScanOptions{Namespaces: []string{"default", "kube-system"}})
 	require.NoError(t, err)
 
-	// Assert
-	assert.Len(t, resources, 2)
+	// Assert: every container gets a row, including the one whose
+	// registry lookup failed (reported as unknown with a reason).
+	assert.Len(t, resources, 3)
+
+	internal := findResource(resources, "my-internal-image")
+	require.NotNil(t, internal)
+	assert.Equal(t, types.UpdateStatusUnknown, internal.UpdateStatus)
+	assert.Equal(t, types.StatusReasonRepoUnreachable, internal.StatusReason)
+	assert.Equal(t, "dep1", internal.Labels["workload"])
 
 	nginxResource := findResource(resources, "nginx")
 	require.NotNil(t, nginxResource)
@@ -80,7 +87,8 @@ func TestImageScanner_Scan(t *testing.T) {
 
 	alertmanagerResource := findResource(resources, "quay.io/prometheus/alertmanager")
 	require.NotNil(t, alertmanagerResource)
-	assert.Equal(t, "0.24.0", alertmanagerResource.LatestVersion)
+	// Reported exactly as the registry tags it, so it can be pulled as is.
+	assert.Equal(t, "v0.24.0", alertmanagerResource.LatestVersion)
 	assert.Equal(t, types.UpdateStatusMinor, alertmanagerResource.UpdateStatus)
 
 	t.Run("Image with Digest", func(t *testing.T) {

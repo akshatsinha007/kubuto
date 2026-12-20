@@ -4,8 +4,6 @@ import (
 	"context"
 	"time"
 
-	"fmt"
-
 	"github.com/akshatsinha007/kubuto/internal/cache"
 	"github.com/akshatsinha007/kubuto/internal/client"
 	"github.com/akshatsinha007/kubuto/internal/config"
@@ -114,6 +112,7 @@ type ScanCoordinator struct {
 func (sc *ScanCoordinator) ExecuteScans(ctx context.Context, opts ScanOptions) (*types.ScanResult, error) {
 	var allResources []types.Resource
 	var allErrors []types.ScanError
+	failed := 0
 
 	// Pass the config from the coordinator to the options for the scanners to use.
 	opts.Config = sc.Config
@@ -133,22 +132,68 @@ func (sc *ScanCoordinator) ExecuteScans(ctx context.Context, opts ScanOptions) (
 
 		batch := sc.Scanners[i:end]
 
-		// Process current batch
+		// Process current batch. A scanner that hits errors still
+		// contributes whatever rows it found (partial results); its
+		// errors are classified and the scanner counts as failed.
 		for _, s := range batch {
 			resources, err := s.Scan(ctx, opts)
-			if err != nil {
-				allErrors = append(allErrors, types.ScanError{Message: fmt.Sprintf("scanner %s failed: %v", s.Name(), err)})
-				continue
-			}
 			allResources = append(allResources, resources...)
+			if err != nil {
+				allErrors = append(allErrors, toScanErrors(s.Name(), err)...)
+				failed++
+			}
 		}
 	}
 
 	result := &types.ScanResult{
-		Resources: allResources,
+		Resources: dropManagedHelmDuplicates(allResources),
 		Errors:    allErrors,
-		// Metadata and Statistics will be populated later
+		// Metadata and the rest of Statistics are populated by the caller.
 	}
+	result.Statistics.FailedScans = failed
 
 	return result, nil
+}
+
+// dropManagedHelmDuplicates removes helm-chart rows for Helm releases
+// that a GitOps row in the same scan already reports. Flux helm-controller
+// installs ordinary Helm releases, so `kubuto scan --all` would otherwise
+// list each Flux-managed release twice. The GitOps row is kept because it
+// knows the real source; if it could not find a latest version and the
+// Helm row did, for the same chart and version, it takes that answer.
+func dropManagedHelmDuplicates(resources []types.Resource) []types.Resource {
+	managed := make(map[string]int)
+	for i, r := range resources {
+		if r.ManagedRelease != "" {
+			managed[r.ManagedRelease] = i
+		}
+	}
+	if len(managed) == 0 {
+		return resources
+	}
+	duplicate := make([]bool, len(resources))
+	for j, r := range resources {
+		if r.Type != types.ResourceTypeHelmChart {
+			continue
+		}
+		i, ok := managed[r.Namespace+"/"+r.Name]
+		if !ok {
+			continue
+		}
+		duplicate[j] = true
+		owner := &resources[i]
+		if owner.LatestVersion == "" && r.LatestVersion != "" &&
+			owner.Chart == r.Chart && owner.CurrentVersion == r.CurrentVersion {
+			owner.LatestVersion, owner.LatestMinor, owner.LatestPatch = r.LatestVersion, r.LatestMinor, r.LatestPatch
+			owner.UpdateStatus = r.UpdateStatus
+			owner.StatusReason = ""
+		}
+	}
+	out := make([]types.Resource, 0, len(resources))
+	for j, r := range resources {
+		if !duplicate[j] {
+			out = append(out, r)
+		}
+	}
+	return out
 }

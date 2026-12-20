@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"go.yaml.in/yaml/v3"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -127,12 +129,69 @@ func (g *GitClient) FetchChartYamlWithAuth(ctx context.Context, repo, path, bran
 		return g.fetchFromGitLabWithAuth(ctx, repo, path, branch, auth)
 	}
 
-	// Fallback: raw URL
-	rawURL := g.buildRawURL(repo, path, branch)
-	if rawURL == "" {
+	// Fallback: raw URL. Self-hosted Git servers do not share one raw
+	// file URL convention: GitLab uses `/-/raw/<branch>/<path>`, while
+	// Gitea/Forgejo use `/raw/branch/<branch>/<path>`. Try the primary
+	// and, on a 404 from a generic host, the alternate before giving up.
+	rawURLs := g.buildRawURLs(repo, path, branch)
+	if len(rawURLs) == 0 {
 		return nil, fmt.Errorf("cannot determine raw URL for repo: %s", repo)
 	}
-	return g.fetchRawWithAuth(ctx, rawURL, auth)
+	var lastErr error
+	for i, rawURL := range rawURLs {
+		chart, err := g.fetchRawWithAuth(ctx, rawURL, auth)
+		if err == nil {
+			return chart, nil
+		}
+		lastErr = err
+		if i+1 < len(rawURLs) && !isRawNotFound(err) {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+func isRawNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "raw URL returned 404")
+}
+
+// buildRawURLs returns raw Chart.yaml URLs to try for repo, in order.
+// GitHub is handled via its API before this path; for GitLab and generic
+// hosts we include both the GitLab-style and Gitea-style URL.
+func (g *GitClient) buildRawURLs(repo, path, branch string) []string {
+	primary := g.buildRawURL(repo, path, branch)
+	if primary == "" {
+		return nil
+	}
+	urls := []string{primary}
+	trimmedRepo := strings.TrimSuffix(strings.TrimSuffix(repo, ".git"), "/")
+	if strings.Contains(trimmedRepo, "github.com") || strings.Contains(trimmedRepo, "gitlab.com") {
+		return urls
+	}
+	chartPath := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/")
+	if chartPath != "" {
+		chartPath += "/"
+	}
+	chartPath += "Chart.yaml"
+	giteaURL := fmt.Sprintf("%s/raw/branch/%s/%s", trimmedRepo, branch, chartPath)
+	gitlabURL := fmt.Sprintf("%s/-/raw/%s/%s", trimmedRepo, branch, chartPath)
+	// If the host name hints at Gitea/Forgejo/Codeberg, prefer its native
+	// URL; otherwise prefer the existing GitLab-style path and fall back.
+	hostHint := trimmedRepo
+	if u, err := url.Parse(trimmedRepo); err == nil && u.Host != "" {
+		hostHint = u.Host
+	}
+	hostHint = strings.ToLower(hostHint)
+	if strings.Contains(hostHint, "gitea") || strings.Contains(hostHint, "forgejo") || strings.Contains(hostHint, "codeberg") {
+		return []string{giteaURL, gitlabURL}
+	}
+	if primary != gitlabURL {
+		urls = append(urls, gitlabURL)
+	}
+	if primary != giteaURL {
+		urls = append(urls, giteaURL)
+	}
+	return urls
 }
 
 // applyAuth attaches the appropriate auth header to a request.
@@ -346,109 +405,67 @@ func (g *GitClient) fetchFromGitLabWithAuth(ctx context.Context, repo, path, bra
 	return parseChartYaml(content)
 }
 
-// parseChartYaml parses Chart.yaml content.
+// parseChartYaml parses Chart.yaml content with a real YAML parser.
+//
+// It used to be a hand-written line scanner that assumed dependency list
+// items were indented under `dependencies:`. Chart.yaml files that put
+// the list flush-left (Bitnami's style, and valid YAML) were mis-read:
+// no dependencies were found and each dependency's `version:` overwrote
+// the chart's own version. Dependency `tags` may be a YAML list or a
+// comma-separated string; both become the comma-separated form
+// isDepEnabled expects.
 func parseChartYaml(content []byte) (*ChartYaml, error) {
-	// Try JSON first (for GitHub API responses)
+	// JSON first (some API responses decode to JSON rather than YAML).
 	var chart ChartYaml
 	if err := json.Unmarshal(content, &chart); err == nil && chart.Name != "" {
 		return &chart, nil
 	}
 
-	// Parse YAML manually (simple key-value + dependencies list)
-	chart = ChartYaml{}
-	lines := strings.Split(string(content), "\n")
-	inDeps := false
-	depIndent := -1
-	var currentDep *ChartDependency
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// Skip comments and empty lines
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-
-		// Check for dependencies section
-		if strings.HasPrefix(trimmed, "dependencies:") {
-			inDeps = true
-			continue
-		}
-
-		if inDeps {
-			// Check if we're still in dependencies (indented)
-			indent := len(line) - len(strings.TrimLeft(line, " "))
-			if indent == 0 {
-				inDeps = false
-				depIndent = -1
-				continue
-			}
-
-			// New dependency entry (only at the expected indent level)
-			if strings.HasPrefix(trimmed, "- ") {
-				if depIndent == -1 {
-					depIndent = indent
-				}
-				if indent == depIndent {
-					if currentDep != nil {
-						chart.Dependencies = append(chart.Dependencies, *currentDep)
-					}
-					currentDep = &ChartDependency{}
-					trimmed = strings.TrimPrefix(trimmed, "- ")
-				} else {
-					// Nested list item (e.g., tags: - cache), skip
-					continue
-				}
-			}
-
-			if currentDep != nil {
-				parts := strings.SplitN(trimmed, ":", 2)
-				if len(parts) == 2 {
-					key := strings.TrimSpace(parts[0])
-					value := strings.TrimSpace(parts[1])
-					value = strings.Trim(value, "\"'")
-
-					switch key {
-					case "name":
-						currentDep.Name = value
-					case "version":
-						currentDep.Version = value
-					case "repository":
-						currentDep.Repository = value
-					case "condition":
-						currentDep.Condition = value
-					case "tags":
-						currentDep.Tags = value
-					}
-				}
-			}
-			continue
-		}
-
-		// Top-level fields
-		parts := strings.SplitN(trimmed, ":", 2)
-		if len(parts) == 2 {
-			key := strings.TrimSpace(parts[0])
-			value := strings.TrimSpace(parts[1])
-			value = strings.Trim(value, "\"'")
-
-			switch key {
-			case "name":
-				chart.Name = value
-			case "version":
-				chart.Version = value
-			}
-		}
+	var raw struct {
+		Name         string `yaml:"name"`
+		Version      string `yaml:"version"`
+		Dependencies []struct {
+			Name       string    `yaml:"name"`
+			Version    string    `yaml:"version"`
+			Repository string    `yaml:"repository"`
+			Condition  string    `yaml:"condition"`
+			Tags       yaml.Node `yaml:"tags"`
+		} `yaml:"dependencies"`
 	}
-
-	// Add last dependency
-	if currentDep != nil {
-		chart.Dependencies = append(chart.Dependencies, *currentDep)
+	if err := yaml.Unmarshal(content, &raw); err != nil {
+		return nil, fmt.Errorf("failed to parse Chart.yaml: %w", err)
 	}
-
-	if chart.Name == "" {
+	if raw.Name == "" {
 		return nil, fmt.Errorf("failed to parse Chart.yaml: missing name field")
 	}
 
+	chart = ChartYaml{Name: raw.Name, Version: raw.Version}
+	for _, d := range raw.Dependencies {
+		chart.Dependencies = append(chart.Dependencies, ChartDependency{
+			Name:       d.Name,
+			Version:    d.Version,
+			Repository: d.Repository,
+			Condition:  d.Condition,
+			Tags:       yamlTagsToString(&d.Tags),
+		})
+	}
 	return &chart, nil
+}
+
+// yamlTagsToString flattens a `tags:` value (sequence or scalar) to the
+// comma-separated form used by isDepEnabled.
+func yamlTagsToString(n *yaml.Node) string {
+	switch n.Kind {
+	case yaml.SequenceNode:
+		parts := make([]string, 0, len(n.Content))
+		for _, c := range n.Content {
+			if c.Kind == yaml.ScalarNode && c.Value != "" {
+				parts = append(parts, c.Value)
+			}
+		}
+		return strings.Join(parts, ",")
+	case yaml.ScalarNode:
+		return n.Value
+	}
+	return ""
 }

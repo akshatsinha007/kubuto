@@ -2,6 +2,7 @@ package scanner
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -169,6 +170,25 @@ func TestResolveLatestFromIndex_BadCurrentVersion(t *testing.T) {
 	assert.Equal(t, "", res.LatestVersion)
 	assert.Equal(t, types.UpdateStatusUnknown, res.UpdateStatus)
 	assert.Len(t, *hits, 0, "no HTTP traffic expected for unparseable currentVersion")
+}
+
+func TestResolveLatestFromIndex_ReportsNewerPrerelease(t *testing.T) {
+	repo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/index.yaml" {
+			fmt.Fprint(w, "apiVersion: v1\nentries:\n  app:\n  - {name: app, version: 1.0.0}\n  - {name: app, version: 2.0.0-rc.1}\n")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(repo.Close)
+
+	res := &types.Resource{CurrentVersion: "1.0.0", UpdateStatus: types.UpdateStatusUnknown}
+	ResolveLatestFromIndex(context.Background(), client.NewHelmClient(), logr.Discard(), res,
+		repo.URL, "app", "1.0.0")
+
+	assert.Equal(t, types.UpdateStatusCurrent, res.UpdateStatus)
+	assert.Equal(t, "", res.LatestVersion)
+	assert.Equal(t, "2.0.0-rc.1", res.LatestPrerelease)
 }
 
 func TestResolveLatestFromIndex_NilGuards(t *testing.T) {

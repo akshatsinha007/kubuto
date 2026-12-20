@@ -32,7 +32,7 @@ func TestGetDefaultConfig(t *testing.T) {
 	assert.Equal(t, "http://localhost:8080", cfg.Engine.URL)
 	assert.Equal(t, 30*time.Second, cfg.Engine.Timeout)
 	assert.Equal(t, 10, cfg.Scanning.Concurrency)
-	assert.Equal(t, 60*time.Second, cfg.Scanning.Timeout)
+	assert.Equal(t, 5*time.Minute, cfg.Scanning.Timeout)
 
 	// Test ArgoCD config defaults
 	assert.False(t, cfg.Scanning.ArgoCD.Enabled, "ArgoCD should be disabled by default")

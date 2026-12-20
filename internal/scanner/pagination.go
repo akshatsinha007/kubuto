@@ -68,3 +68,22 @@ func paginatedUnstructuredList(ctx context.Context, list func(context.Context, m
 	}
 	return all, nil
 }
+
+// paginatedList is the typed-client version of paginatedSecretList for
+// any list kind: `items` pulls the items and continue token off a page.
+func paginatedList[L any, I any](ctx context.Context, list func(context.Context, metav1.ListOptions) (L, error), items func(L) ([]I, string)) ([]I, error) {
+	opts := metav1.ListOptions{Limit: defaultListPageSize}
+	var all []I
+	for {
+		page, err := list(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		got, next := items(page)
+		all = append(all, got...)
+		if next == "" {
+			return all, nil
+		}
+		opts.Continue = next
+	}
+}

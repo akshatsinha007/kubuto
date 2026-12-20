@@ -2,7 +2,9 @@ package scanner
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -13,6 +15,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/akshatsinha007/kubuto/internal/client"
+	"github.com/akshatsinha007/kubuto/internal/version"
 	"github.com/akshatsinha007/kubuto/pkg/types"
 )
 
@@ -123,24 +126,26 @@ func (s *ArgoCDScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Res
 		repoSecrets = append(repoSecrets, secs...)
 	}
 
+	var listErrs []error
 	for _, ns := range namespaces {
 		apps, err := paginatedUnstructuredList(ctx, s.dynamicClient.Resource(applicationGVR).Namespace(ns).List, metav1.ListOptions{})
 		if err != nil {
-			// Per-namespace error: log and continue rather than abort
-			// the whole scan. A user with namespace-scoped RBAC may
-			// legitimately have read access to some namespaces and
-			// not others; we'd rather surface partial results than
-			// nothing.
-			scope := ns
-			if scope == "" {
-				scope = "cluster-wide"
+			// Per-namespace error: continue rather than abort the whole
+			// scan. A user with namespace-scoped RBAC may legitimately
+			// have read access to some namespaces and not others; we'd
+			// rather surface partial results than nothing. The error is
+			// still returned (joined) so the result says the rows are
+			// incomplete — except when the Application CRD simply isn't
+			// installed, which means there is nothing to scan.
+			s.logger.V(1).Info("Failed to list ArgoCD applications", "scope", scopeForLog(ns), "error", err)
+			if !isNotInstalled(err) {
+				listErrs = append(listErrs, &ListError{Namespace: ns, Resource: "applications.argoproj.io", Err: err})
 			}
-			s.logger.V(1).Info("Failed to list ArgoCD applications", "scope", scope, "error", err)
 			continue
 		}
 		// processApplication does real network work for git-source apps
 		// (a Chart.yaml fetch against whatever git host the Application
-		// points at) — run up to scanConcurrency of them at once rather
+		// points at) — run up to opts.concurrency() of them at once rather
 		// than one Application at a time; a hub with thousands of
 		// Applications in one namespace made this the dominant cost of
 		// a scan. processApplication may return multiple resources
@@ -152,7 +157,7 @@ func (s *ArgoCDScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Res
 			resources []types.Resource
 			err       error
 		}
-		results := parallelMap(apps, scanConcurrency, func(app unstructured.Unstructured) appResult {
+		results := parallelMap(apps, opts.concurrency(), func(app unstructured.Unstructured) appResult {
 			appRes, err := s.processApplication(ctx, app, opts, repoSecrets)
 			return appResult{resources: appRes, err: err}
 		})
@@ -165,7 +170,7 @@ func (s *ArgoCDScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Res
 		}
 	}
 
-	return resources, nil
+	return resources, errors.Join(listErrs...)
 }
 
 // repoSecret holds parsed ArgoCD repository / repo-creds secret data.
@@ -282,7 +287,7 @@ func (s *ArgoCDScanner) processApplication(ctx context.Context, app unstructured
 		// entirely instead of being reported.
 		sources, sFound, sErr := unstructured.NestedSlice(app.Object, "spec", "sources")
 		if sErr == nil && sFound && len(sources) > 0 {
-			return s.processMultiSource(ctx, app.GetName(), app.GetNamespace(), sources, meta)
+			return s.processMultiSource(ctx, app, sources, meta, repoSecrets)
 		}
 		return nil, fmt.Errorf("no source found in application %s", app.GetName())
 	}
@@ -298,7 +303,8 @@ func (s *ArgoCDScanner) processApplication(ctx context.Context, app unstructured
 	}
 
 	// Type 1: Direct Helm source. Always exactly one row.
-	res, err := s.processDirectHelmSource(ctx, app.GetName(), app.GetNamespace(), chart, targetRevision, repoURL, meta)
+	chartVersion := resolvedHelmVersion(targetRevision, syncedRevision(app, -1))
+	res, err := s.processDirectHelmSource(ctx, app.GetName(), app.GetNamespace(), chart, chartVersion, repoURL, meta, repoSecrets)
 	if err != nil {
 		return nil, err
 	}
@@ -352,9 +358,10 @@ func applicationSetOwner(app unstructured.Unstructured) string {
 // second git-path source) has no version of its own to report and is
 // skipped, rather than emitting a meaningless blank row — mirroring how
 // the dependency fan-out already skips deps with no name/repo.
-func (s *ArgoCDScanner) processMultiSource(ctx context.Context, name, ns string, sources []interface{}, meta appMeta) ([]types.Resource, error) {
+func (s *ArgoCDScanner) processMultiSource(ctx context.Context, app unstructured.Unstructured, sources []interface{}, meta appMeta, repoSecrets []repoSecret) ([]types.Resource, error) {
+	name, ns := app.GetName(), app.GetNamespace()
 	out := make([]types.Resource, 0, len(sources))
-	for _, raw := range sources {
+	for i, raw := range sources {
 		src, ok := raw.(map[string]interface{})
 		if !ok {
 			continue
@@ -368,6 +375,7 @@ func (s *ArgoCDScanner) processMultiSource(ctx context.Context, name, ns string,
 		}
 
 		targetRevision, _ := src["targetRevision"].(string)
+		targetRevision = resolvedHelmVersion(targetRevision, syncedRevision(app, i))
 		repoURL, _ := src["repoURL"].(string)
 
 		res := types.Resource{
@@ -384,7 +392,7 @@ func (s *ArgoCDScanner) processMultiSource(ctx context.Context, name, ns string,
 
 		// Latest-version lookup against this source's own repo — same
 		// path as a single-source Direct Helm application.
-		ResolveLatestFromIndex(ctx, s.helmClient, s.logger, &res, repoURL, chart, targetRevision)
+		ResolveLatestFromIndexWithAuth(ctx, s.helmClient, s.logger, &res, helmSourceURL(repoURL), chart, targetRevision, helmRepoAuth(repoURL, repoSecrets))
 
 		out = append(out, res)
 	}
@@ -401,7 +409,7 @@ func (s *ArgoCDScanner) processMultiSource(ctx context.Context, name, ns string,
 // Argo `spec.source.repoURL` for direct Helm sources is always an
 // http(s) chart repo (or oci://); both cases are handled correctly by
 // `ResolveLatestFromIndex` (the latter as a no-op).
-func (s *ArgoCDScanner) processDirectHelmSource(ctx context.Context, name, ns, chart, version, repoURL string, meta appMeta) (*types.Resource, error) {
+func (s *ArgoCDScanner) processDirectHelmSource(ctx context.Context, name, ns, chart, version, repoURL string, meta appMeta, repoSecrets []repoSecret) (*types.Resource, error) {
 	res := types.Resource{
 		Name:                 name,
 		Namespace:            ns,
@@ -415,8 +423,9 @@ func (s *ArgoCDScanner) processDirectHelmSource(ctx context.Context, name, ns, c
 	}
 
 	// Resolve LatestVersion via direct index.yaml fetch — same path
-	// `helm.go` uses. Engine is intentionally NOT consulted here.
-	ResolveLatestFromIndex(ctx, s.helmClient, s.logger, &res, repoURL, chart, version)
+	// `helm.go` uses, with the repository's ArgoCD credentials when it
+	// has any. Engine is intentionally NOT consulted here.
+	ResolveLatestFromIndexWithAuth(ctx, s.helmClient, s.logger, &res, helmSourceURL(repoURL), chart, version, helmRepoAuth(repoURL, repoSecrets))
 
 	return &res, nil
 }
@@ -477,6 +486,7 @@ func (s *ArgoCDScanner) processGitSource(ctx context.Context, app unstructured.U
 			"app", name, "repo", repoURL, "branch", branch, "error", fetchErr)
 		umbrella.CurrentVersion = gitRevisionLabel(targetRevision)
 		umbrella.CompatError = sanitiseFetchError(fetchErr, auth)
+		umbrella.StatusReason = types.StatusReasonGitPinned
 		return []types.Resource{umbrella}, nil
 	}
 
@@ -485,6 +495,10 @@ func (s *ArgoCDScanner) processGitSource(ctx context.Context, app unstructured.U
 	umbrella.CurrentVersion = chartYaml.Version
 
 	if len(chartYaml.Dependencies) == 0 {
+		// The chart is built from the git repo itself; there is no
+		// upstream Helm repository index to compare its version against,
+		// so say that explicitly instead of leaving a bare "unknown".
+		umbrella.StatusReason = types.StatusReasonNotAChartRepo
 		s.logger.V(1).Info("No dependencies in Chart.yaml", "app", name)
 		return []types.Resource{umbrella}, nil
 	}
@@ -693,4 +707,109 @@ func hasURLPrefix(longer, shorter string) bool {
 		return true
 	}
 	return longer[len(shorter)] == '/'
+}
+
+// helmRepoAuth returns the basic-auth credentials ArgoCD itself would use
+// to read the Helm repository at repoURL, or the zero value when there are
+// none. Only `type: helm` secrets count, and the match is strict because
+// these credentials are about to be sent over the network:
+//
+//   - scheme and host must be identical;
+//   - a repository secret must name exactly this repository (path equal,
+//     ignoring a trailing slash);
+//   - a repo-creds secret must be a path-ancestor of it (its URL is a
+//     prefix template), and the longest such prefix wins.
+//
+// A repository secret beats any repo-creds template, as in ArgoCD.
+func helmRepoAuth(repoURL string, secrets []repoSecret) client.BasicAuth {
+	target, ok := parseRepoURL(repoURL)
+	if !ok {
+		return client.BasicAuth{}
+	}
+	var best *repoSecret
+	bestLen := -1
+	for i := range secrets {
+		sec := &secrets[i]
+		if sec.Type != "helm" || (sec.Username == "" && sec.Password == "") {
+			continue
+		}
+		cand, ok := parseRepoURL(sec.URL)
+		if !ok || cand.scheme != target.scheme || cand.host != target.host {
+			continue
+		}
+		if !sec.IsCreds {
+			if cand.path == target.path {
+				return client.BasicAuth{Username: sec.Username, Password: sec.Password}
+			}
+			continue
+		}
+		if (cand.path == "" || hasURLPrefix(target.path, cand.path)) && len(cand.path) > bestLen {
+			best, bestLen = sec, len(cand.path)
+		}
+	}
+	if best == nil {
+		return client.BasicAuth{}
+	}
+	return client.BasicAuth{Username: best.Username, Password: best.Password}
+}
+
+type repoURLParts struct{ scheme, host, path string }
+
+func parseRepoURL(raw string) (repoURLParts, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return repoURLParts{}, false
+	}
+	return repoURLParts{
+		scheme: u.Scheme,
+		host:   strings.ToLower(u.Host),
+		path:   strings.TrimSuffix(u.Path, "/"),
+	}, true
+}
+
+// helmSourceURL returns the URL to resolve a Helm-chart source against.
+// ArgoCD writes OCI chart sources without a scheme
+// (`repoURL: registry-1.docker.io/bitnamicharts`, `chart: nginx`) and
+// marks the repository `enableOCI: "true"`; a schemeless repoURL on a
+// chart source can only mean OCI, so it is reported as such instead of
+// "not a chart repository".
+func helmSourceURL(repoURL string) string {
+	if repoURL != "" && !strings.Contains(repoURL, "://") {
+		return "oci://" + repoURL
+	}
+	return repoURL
+}
+
+// syncedRevision returns the revision the ArgoCD application controller
+// resolved for a source: status.sync.revision for a single-source
+// Application (index < 0), status.sync.revisions[index] for spec.sources.
+// For a Helm source this is the chart version that targetRevision
+// resolved to. Empty when the controller hasn't reported one.
+func syncedRevision(app unstructured.Unstructured, index int) string {
+	if index < 0 {
+		rev, _, _ := unstructured.NestedString(app.Object, "status", "sync", "revision")
+		return rev
+	}
+	revs, _, _ := unstructured.NestedStringSlice(app.Object, "status", "sync", "revisions")
+	if index < len(revs) {
+		return revs[index]
+	}
+	return ""
+}
+
+// resolvedHelmVersion picks the version to report for a Helm source. An
+// exact targetRevision is reported as written. A range or wildcard
+// (`18.*`, `>=1.2 <2`) says nothing about what runs, so the revision the
+// controller resolved it to is used instead when it is a real version.
+func resolvedHelmVersion(targetRevision, synced string) string {
+	if _, err := version.Parse(targetRevision); err == nil && !looksLikeVersionRange(targetRevision) {
+		return targetRevision
+	}
+	if synced == "" {
+		return targetRevision
+	}
+	if _, err := version.Parse(synced); err != nil {
+		return targetRevision
+	}
+	return synced
 }

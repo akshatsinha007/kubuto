@@ -3,40 +3,23 @@ package cmd
 import (
 	"testing"
 
+	"github.com/akshatsinha007/kubuto/internal/errs"
 	"github.com/akshatsinha007/kubuto/internal/scanner"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 )
 
-// resolveScanFlags is a pure function that mirrors the flag-resolution
-// branching inside `scanCmd.RunE`. We extract it for the test so we can
-// table-drive every (--type, --gitops, --all) combination without
-// having to stand up a kube client. The production code path uses the
-// same logic inline; this file exists to lock the contract down.
-//
-// Returned (scanTypes, gitopsProvider, namespaces, err) mirror the
-// values that get passed into scanner.RunClusterScan.
+// resolveScanFlags wraps the production resolveScanSelection (the same
+// function runScan uses) and passes --namespace through, so every
+// (--type, --gitops, --all) combination can be table-driven without a
+// kube client.
 func resolveScanFlags(flags *pflag.FlagSet) ([]string, string, []string, error) {
-	scanTypes, _ := flags.GetStringSlice("type")
-	typeFlagSet := flags.Changed("type")
-	gitopsProvider, _ := flags.GetString("gitops")
 	namespaceFlag, _ := flags.GetStringSlice("namespace")
-	allFlag, _ := flags.GetBool("all")
-
-	if allFlag {
-		if gitopsProvider != "" && gitopsProvider != scanner.GitOpsProviderAll {
-			return nil, "", nil, errMutex
-		}
-		scanTypes = []string{"helm"}
-		gitopsProvider = scanner.GitOpsProviderAll
+	scanTypes, gitopsProvider, err := resolveScanSelection(flags)
+	if err != nil {
+		return nil, "", nil, err
 	}
-
-	if gitopsProvider != "" && gitopsProvider != "none" &&
-		gitopsProvider != scanner.GitOpsProviderAll && !typeFlagSet {
-		scanTypes = nil
-	}
-
 	return scanTypes, gitopsProvider, namespaceFlag, nil
 }
 
@@ -171,7 +154,11 @@ func TestResolveScanFlags(t *testing.T) {
 			gotTypes, gotGitops, gotNS, err := parseAndResolve(t, tc.args...)
 			if tc.want.errIs != nil {
 				assert.Error(t, err)
-				assert.Equal(t, tc.want.errIs.Error(), err.Error())
+				assert.Contains(t, err.Error(), tc.want.errIs.Error())
+				e, ok := errs.As(err)
+				if assert.True(t, ok, "error must be classified") {
+					assert.Equal(t, errs.CodeInvalidInput, e.Code)
+				}
 				return
 			}
 			assert.NoError(t, err)

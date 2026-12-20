@@ -1,0 +1,83 @@
+{
+  "metadata": {
+    "timestamp": "0001-01-01T00:00:00Z",
+    "duration": "",
+    "cluster_name": "prod",
+    "kubuto_version": "test",
+    "namespaces": [],
+    "scan_types": [
+      "helm",
+      "argocd"
+    ]
+  },
+  "resources": [
+    {
+      "id": "argocd-application/argocd/app",
+      "name": "app",
+      "namespace": "argocd",
+      "type": "argocd-application",
+      "current_version": "1.0.0",
+      "latest_version": "",
+      "latest_minor": "",
+      "latest_patch": "",
+      "repository": "oci://registry.example.com/charts",
+      "update_status": "unknown",
+      "labels": null,
+      "annotations": null,
+      "last_checked": "0001-01-01T00:00:00Z",
+      "chart": "thing",
+      "status_reason": "oci_not_supported",
+      "destination_server": "https://kubernetes.default.svc",
+      "destination_namespace": "thing"
+    },
+    {
+      "id": "helm-chart/cert-manager/cert-manager",
+      "name": "cert-manager",
+      "namespace": "cert-manager",
+      "type": "helm-chart",
+      "current_version": "v1.13.0",
+      "latest_version": "1.16.2",
+      "latest_minor": "1.16.2",
+      "latest_patch": "1.13.6",
+      "repository": "https://charts.jetstack.io",
+      "update_status": "minor-available",
+      "labels": null,
+      "annotations": null,
+      "last_checked": "0001-01-01T00:00:00Z",
+      "chart": "cert-manager"
+    },
+    {
+      "id": "helm-chart/apps/podinfo",
+      "name": "podinfo",
+      "namespace": "apps",
+      "type": "helm-chart",
+      "current_version": "6.7.1",
+      "latest_version": "",
+      "latest_minor": "",
+      "latest_patch": "",
+      "repository": "https://stefanprodan.github.io/podinfo",
+      "update_status": "current",
+      "labels": null,
+      "annotations": null,
+      "last_checked": "0001-01-01T00:00:00Z",
+      "chart": "podinfo"
+    }
+  ],
+  "statistics": {
+    "total_resources": 3,
+    "current_resources": 1,
+    "updates_available": 1,
+    "unknown_resources": 1,
+    "security_issues": 0,
+    "failed_scans": 1
+  },
+  "errors": [
+    {
+      "code": "FORBIDDEN",
+      "message": "scanner Flux failed: forbidden",
+      "scanner": "Flux",
+      "resource": "helmreleases.helm.toolkit.fluxcd.io",
+      "retryable": false
+    }
+  ]
+}

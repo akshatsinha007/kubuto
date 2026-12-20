@@ -1,6 +1,7 @@
 package output
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/akshatsinha007/kubuto/pkg/types"
@@ -9,12 +10,30 @@ import (
 
 // RenderTable prints the scan results in a table format using go-pretty.
 func RenderTable(result *types.ScanResult) {
+	renderTable(result, false)
+}
+
+// RenderWideTable is RenderTable plus a Reason column (status_reason) and
+// a Pre-release column (latest_prerelease), which the normal table leaves
+// to the notes under it.
+func RenderWideTable(result *types.ScanResult) {
+	renderTable(result, true)
+}
+
+func renderTable(result *types.ScanResult, wide bool) {
+	if len(result.Resources) == 0 {
+		fmt.Fprintln(os.Stdout, "No resources found.")
+		return
+	}
 	t := table.NewWriter()
 	t.SetOutputMirror(os.Stdout)
 
 	hasCompat, hasDestination := detectOptionalColumns(result.Resources)
 
 	header := table.Row{"Name", "Namespace", "Type", "Current Version", "Latest", "Status"}
+	if wide {
+		header = append(header, "Reason", "Pre-release")
+	}
 	if hasDestination {
 		header = append(header, "Destination")
 	}
@@ -31,6 +50,9 @@ func RenderTable(result *types.ScanResult) {
 			r.CurrentVersion,
 			r.LatestVersion,
 			string(r.UpdateStatus),
+		}
+		if wide {
+			row = append(row, string(r.StatusReason), r.LatestPrerelease)
 		}
 		if hasDestination {
 			row = append(row, DestinationDisplay(r))

@@ -6,9 +6,10 @@ import (
 	"github.com/akshatsinha007/kubuto/internal/client"
 	"github.com/akshatsinha007/kubuto/internal/config"
 	"github.com/akshatsinha007/kubuto/internal/engine"
+	"github.com/akshatsinha007/kubuto/internal/errs"
+	release "github.com/akshatsinha007/kubuto/internal/helmrelease"
 	"github.com/akshatsinha007/kubuto/pkg/helm"
 	"github.com/spf13/cobra"
-	"helm.sh/helm/v3/pkg/release"
 )
 
 // compatReleaseCmd is `kubuto compat release <name> --target-k8s X`. It
@@ -75,12 +76,14 @@ func runCompatRelease(cmd *cobra.Command, args []string) error {
 
 	helmClient, err := helm.NewClient(kubeconfig, "")
 	if err != nil {
-		return fmt.Errorf("failed to create Helm client: %w", err)
+		return errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to create Helm client: %v", err), err)
 	}
 
 	rel, err := helmClient.GetRelease(cmd.Context(), releaseName, ns)
 	if err != nil {
-		return fmt.Errorf("failed to get Helm release %s/%s: %w", ns, releaseName, err)
+		e := errs.FromKube(err)
+		e.Message = fmt.Sprintf("failed to get Helm release %s/%s: %s", ns, releaseName, e.Error())
+		return e
 	}
 
 	chart := rel.Chart.Name()
@@ -94,19 +97,19 @@ func runCompatRelease(cmd *cobra.Command, args []string) error {
 	}
 
 	if chart == "" {
-		return fmt.Errorf("could not determine chart name from release (use --chart to override)")
+		return errs.InvalidInput("could not determine chart name from release (use --chart to override)")
 	}
 	if version == "" {
-		return fmt.Errorf("could not determine chart version from release (use --version to override)")
+		return errs.InvalidInput("could not determine chart version from release (use --version to override)")
 	}
 
 	cfg, err := config.LoadConfig(cfgFile)
 	if err != nil {
-		return fmt.Errorf("failed to load config: %w", err)
+		return errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to load config: %v", err), err)
 	}
 	engineClient, err := engine.New(cfg.Engine.URL, cfg.Engine.APIKey, cfg.Engine.Timeout)
 	if err != nil {
-		return fmt.Errorf("failed to create engine client: %w", err)
+		return engine.Classify(err)
 	}
 
 	if err := engineClient.HealthCheck(cmd.Context()); err != nil {
@@ -128,7 +131,7 @@ func runCompatRelease(cmd *cobra.Command, args []string) error {
 		if resp != nil && resp.Status == "not_tracked" {
 			_ = engineClient.LogDiscovered(cmd.Context(), buildDiscoveredRequest(chart, version, rel))
 		}
-		return fmt.Errorf("engine error: %w", err)
+		return engine.Classify(err)
 	}
 
 	if resp.Status == "not_tracked" {

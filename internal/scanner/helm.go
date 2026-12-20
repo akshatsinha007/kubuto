@@ -6,13 +6,14 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
+	release "github.com/akshatsinha007/kubuto/internal/helmrelease"
 	"github.com/go-logr/logr"
-	"helm.sh/helm/v3/pkg/release"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -59,12 +60,16 @@ func (s *HelmScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Resou
 		namespaces = []string{v1.NamespaceAll}
 	}
 
+	var listErrs []error
 	for _, ns := range namespaces {
 		secrets, err := paginatedSecretList(ctx, s.kubeClient.CoreV1().Secrets(ns).List, metav1.ListOptions{
 			LabelSelector: "owner=helm",
 		})
 		if err != nil {
-			return nil, fmt.Errorf("failed to list helm secrets in namespace %s: %w", ns, err)
+			// Keep scanning the other namespaces; the coordinator reports
+			// this as a classified error alongside whatever we found.
+			listErrs = append(listErrs, &ListError{Namespace: ns, Resource: "secrets", Err: err})
+			continue
 		}
 
 		var deployed []*release.Release
@@ -83,15 +88,15 @@ func (s *HelmScanner) Scan(ctx context.Context, opts ScanOptions) ([]types.Resou
 		}
 
 		// processRelease does real network lookups (ArtifactHub, chart
-		// repo index.yaml) — run up to scanConcurrency of them at once
+		// repo index.yaml) — run up to opts.concurrency() of them at once
 		// instead of one release at a time. Decoding/status-filtering
 		// above stays sequential since it's cheap and purely local.
-		resources = append(resources, parallelMap(deployed, scanConcurrency, func(rel *release.Release) types.Resource {
+		resources = append(resources, parallelMap(deployed, opts.concurrency(), func(rel *release.Release) types.Resource {
 			return s.processRelease(ctx, rel, opts)
 		})...)
 	}
 
-	return resources, nil
+	return resources, errors.Join(listErrs...)
 }
 
 // processRelease takes a single Helm release and returns a populated Resource.
@@ -104,12 +109,14 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 		Namespace:      rel.Namespace,
 		Type:           types.ResourceTypeHelmChart,
 		CurrentVersion: currentVersionStr,
+		Chart:          chartName,
 		UpdateStatus:   types.UpdateStatusUnknown, // Default status
 	}
 
 	currentVersion, err := version.Parse(currentVersionStr)
 	if err != nil {
 		s.logger.V(1).Info("Error parsing current version for release", "release", res.Name, "version", currentVersionStr, "error", err)
+		res.StatusReason = unparseableVersionReason(currentVersionStr)
 		return res
 	}
 
@@ -117,17 +124,28 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 	if repoName, ok := rel.Chart.Metadata.Annotations[artifactHubRepoAnnotation]; ok {
 		s.logger.V(1).Info("Strategy 1: Found chart in Artifact Hub via annotation", "release", res.Name, "repo", repoName)
 		res.Repository = fmt.Sprintf("artifacthub://%s", repoName)
-		versions, err := s.artifactHubClient.GetChartVersions(ctx, repoName, chartName)
+		pkg, err := s.artifactHubClient.GetChart(ctx, repoName, chartName)
 		if err != nil {
 			s.logger.V(1).Info("Error getting versions from Artifact Hub", "repo", repoName, "chart", chartName, "error", err)
+			res.StatusReason = reasonFromLookupError(err)
 			return res // Return with unknown status
 		}
-		s.analyzeVersions(&res, currentVersion, versions)
+		res.Repository = artifactHubRepoDisplay(repoName, pkg.RepoURL)
+		s.analyzeVersions(&res, currentVersion, pkg.Versions)
 		return res
 	}
 
 	// Strategy 2: Check the 'sources' field in Chart.yaml.
 	s.logger.V(1).Info("Strategy 2: Checking 'sources' field in Chart.yaml", "release", res.Name)
+	var failedRepo string
+	var failedReason types.StatusReason
+	recordFailure := func(repoURL string, err error) {
+		reason := reasonFromLookupError(err)
+		if reasonPriority(reason) > reasonPriority(failedReason) {
+			failedRepo = repoURL
+			failedReason = reason
+		}
+	}
 	for _, sourceURL := range rel.Chart.Metadata.Sources {
 		repoURL := sourceURL
 		// Handle index.yaml URLs
@@ -151,6 +169,8 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 			s.analyzeVersions(&res, currentVersion, versions)
 			return res
 		}
+		s.logger.V(1).Info("Error reading source repository", "repoURL", repoURL, "chart", chartName, "error", err)
+		recordFailure(repoURL, err)
 	}
 
 	// Strategy 3: Check configured custom repositories by URL.
@@ -165,6 +185,8 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 				s.analyzeVersions(&res, currentVersion, versions)
 				return res // Stop after finding the first match.
 			}
+			s.logger.V(1).Info("Error reading custom repository", "repoURL", customRepo.URL, "chart", chartName, "error", err)
+			recordFailure(customRepo.URL, err)
 		}
 	}
 
@@ -173,17 +195,39 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 	repoName, officialChartName, err := s.artifactHubClient.SearchChart(ctx, chartName)
 	if err == nil {
 		s.logger.V(1).Info("Found chart on Artifact Hub", "chart", chartName, "repo", repoName)
-		versions, err := s.artifactHubClient.GetChartVersions(ctx, repoName, officialChartName)
-		if err == nil {
-			res.Repository = fmt.Sprintf("artifacthub://%s", repoName)
-			s.analyzeVersions(&res, currentVersion, versions)
+		pkg, verr := s.artifactHubClient.GetChart(ctx, repoName, officialChartName)
+		if verr == nil {
+			res.Repository = artifactHubRepoDisplay(repoName, pkg.RepoURL)
+			s.analyzeVersions(&res, currentVersion, pkg.Versions)
 			return res
-		} else {
-			s.logger.V(1).Info("Error getting versions from Artifact Hub after successful search", "repo", repoName, "chart", officialChartName, "error", err)
 		}
+		s.logger.V(1).Info("Error getting versions from Artifact Hub after successful search", "repo", repoName, "chart", officialChartName, "error", verr)
+		if failedReason != "" {
+			// The chart's own source failed earlier; that is the more
+			// actionable reason than a secondary Artifact Hub error.
+			res.Repository = failedRepo
+			res.StatusReason = failedReason
+		} else {
+			res.StatusReason = reasonFromLookupError(verr)
+		}
+		return res
 	}
 
 	s.logger.V(1).Info("Could not determine repository for chart", "chart", chartName, "release", res.Name)
+	switch {
+	case failedReason != "":
+		// Keep the reason and repository URL from the explicit source
+		// lookup (e.g. private_repo on a 401) instead of downgrading it to
+		// repo_unknown when the Artifact Hub fallback also misses.
+		res.Repository = failedRepo
+		res.StatusReason = failedReason
+	case err != nil && !errors.Is(err, client.ErrChartNotFound):
+		// The last resort (Artifact Hub search) itself failed — we don't
+		// know whether the chart exists anywhere.
+		res.StatusReason = reasonFromLookupError(err)
+	default:
+		res.StatusReason = types.StatusReasonRepoUnknown
+	}
 	return res
 }
 
@@ -194,17 +238,24 @@ func (s *HelmScanner) analyzeVersions(res *types.Resource, currentVer *semver.Ve
 	latest, latestMinor, latestPatch := version.Resolve(currentVer, availableVers)
 
 	if latest != nil {
-		res.LatestVersion = latest.String()
+		res.LatestVersion = latest.Original()
 		res.UpdateStatus = version.Compare(currentVer, latest)
 	} else {
 		res.UpdateStatus = types.UpdateStatusCurrent
 	}
 
 	if latestMinor != nil {
-		res.LatestMinor = latestMinor.String()
+		res.LatestMinor = latestMinor.Original()
 	}
 	if latestPatch != nil {
-		res.LatestPatch = latestPatch.String()
+		res.LatestPatch = latestPatch.Original()
+	}
+	floor := currentVer
+	if latest != nil {
+		floor = latest
+	}
+	if pre := version.LatestPrerelease(floor, availableVers); pre != nil {
+		res.LatestPrerelease = pre.Original()
 	}
 }
 
@@ -250,4 +301,16 @@ func (s *HelmScanner) decodeRelease(data []byte) (*release.Release, error) {
 		return nil, fmt.Errorf("failed to unmarshal release JSON: %w", err)
 	}
 	return &rel, nil
+}
+
+// artifactHubRepoDisplay is the repository to report for a chart found
+// through Artifact Hub: the chart repository's own URL when Artifact Hub
+// lists one (so it can be used with helm repo add or in a HelmRepository
+// or ArgoCD source), otherwise artifacthub://<repo>.
+func artifactHubRepoDisplay(repoName, repoURL string) string {
+	switch {
+	case strings.HasPrefix(repoURL, "https://"), strings.HasPrefix(repoURL, "http://"), strings.HasPrefix(repoURL, "oci://"):
+		return repoURL
+	}
+	return fmt.Sprintf("artifacthub://%s", repoName)
 }
