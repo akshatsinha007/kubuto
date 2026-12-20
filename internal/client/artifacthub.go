@@ -34,32 +34,51 @@ type HelmPackage struct {
 	AvailableVersions []struct {
 		Version string `json:"version"`
 	} `json:"available_versions"`
+	Repository struct {
+		URL string `json:"url"`
+	} `json:"repository"`
+}
+
+// ChartPackage is what kubuto needs from an Artifact Hub package: its
+// published versions and the chart repository it comes from.
+type ChartPackage struct {
+	Versions []string
+	// RepoURL is the chart repository's own URL (https:// or oci://) as
+	// Artifact Hub lists it; empty if Artifact Hub didn't give one.
+	RepoURL string
 }
 
 // GetChartVersions fetches the available versions for a Helm chart from Artifact Hub.
 func (c *ArtifactHubClient) GetChartVersions(ctx context.Context, repoName, chartName string) ([]string, error) {
+	pkg, err := c.GetChart(ctx, repoName, chartName)
+	return pkg.Versions, err
+}
+
+// GetChart fetches a Helm chart's versions and repository URL from
+// Artifact Hub.
+func (c *ArtifactHubClient) GetChart(ctx context.Context, repoName, chartName string) (ChartPackage, error) {
 	url := fmt.Sprintf("%s/packages/helm/%s/%s", c.BaseURL, repoName, chartName)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return ChartPackage{}, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute request: %w", err)
+		return ChartPackage{}, fmt.Errorf("failed to execute request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body) // Read body for logging, ignore error
-		return nil, fmt.Errorf("%w. Body: %s", &HTTPStatusError{StatusCode: resp.StatusCode, Status: resp.Status}, string(body))
+		return ChartPackage{}, fmt.Errorf("%w. Body: %s", &HTTPStatusError{StatusCode: resp.StatusCode, Status: resp.Status}, string(body))
 	}
 
 	var pkg HelmPackage
 	if err := json.NewDecoder(resp.Body).Decode(&pkg); err != nil {
 		// A more robust implementation would read to a buffer first to log the body on error.
 		// For now, this is a known limitation.
-		return nil, fmt.Errorf("failed to decode response body: %w", err)
+		return ChartPackage{}, fmt.Errorf("failed to decode response body: %w", err)
 	}
 
 	var versionStrings []string
@@ -67,7 +86,7 @@ func (c *ArtifactHubClient) GetChartVersions(ctx context.Context, repoName, char
 		versionStrings = append(versionStrings, v.Version)
 	}
 
-	return versionStrings, nil
+	return ChartPackage{Versions: versionStrings, RepoURL: pkg.Repository.URL}, nil
 }
 
 // ArtifactHubSearchPackage represents a single package in the search results.

@@ -124,13 +124,14 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 	if repoName, ok := rel.Chart.Metadata.Annotations[artifactHubRepoAnnotation]; ok {
 		s.logger.V(1).Info("Strategy 1: Found chart in Artifact Hub via annotation", "release", res.Name, "repo", repoName)
 		res.Repository = fmt.Sprintf("artifacthub://%s", repoName)
-		versions, err := s.artifactHubClient.GetChartVersions(ctx, repoName, chartName)
+		pkg, err := s.artifactHubClient.GetChart(ctx, repoName, chartName)
 		if err != nil {
 			s.logger.V(1).Info("Error getting versions from Artifact Hub", "repo", repoName, "chart", chartName, "error", err)
 			res.StatusReason = reasonFromLookupError(err)
 			return res // Return with unknown status
 		}
-		s.analyzeVersions(&res, currentVersion, versions)
+		res.Repository = artifactHubRepoDisplay(repoName, pkg.RepoURL)
+		s.analyzeVersions(&res, currentVersion, pkg.Versions)
 		return res
 	}
 
@@ -194,10 +195,10 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 	repoName, officialChartName, err := s.artifactHubClient.SearchChart(ctx, chartName)
 	if err == nil {
 		s.logger.V(1).Info("Found chart on Artifact Hub", "chart", chartName, "repo", repoName)
-		versions, verr := s.artifactHubClient.GetChartVersions(ctx, repoName, officialChartName)
+		pkg, verr := s.artifactHubClient.GetChart(ctx, repoName, officialChartName)
 		if verr == nil {
-			res.Repository = fmt.Sprintf("artifacthub://%s", repoName)
-			s.analyzeVersions(&res, currentVersion, versions)
+			res.Repository = artifactHubRepoDisplay(repoName, pkg.RepoURL)
+			s.analyzeVersions(&res, currentVersion, pkg.Versions)
 			return res
 		}
 		s.logger.V(1).Info("Error getting versions from Artifact Hub after successful search", "repo", repoName, "chart", officialChartName, "error", verr)
@@ -300,4 +301,16 @@ func (s *HelmScanner) decodeRelease(data []byte) (*release.Release, error) {
 		return nil, fmt.Errorf("failed to unmarshal release JSON: %w", err)
 	}
 	return &rel, nil
+}
+
+// artifactHubRepoDisplay is the repository to report for a chart found
+// through Artifact Hub: the chart repository's own URL when Artifact Hub
+// lists one (so it can be used with helm repo add or in a HelmRepository
+// or ArgoCD source), otherwise artifacthub://<repo>.
+func artifactHubRepoDisplay(repoName, repoURL string) string {
+	switch {
+	case strings.HasPrefix(repoURL, "https://"), strings.HasPrefix(repoURL, "http://"), strings.HasPrefix(repoURL, "oci://"):
+		return repoURL
+	}
+	return fmt.Sprintf("artifacthub://%s", repoName)
 }
