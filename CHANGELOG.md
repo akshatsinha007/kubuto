@@ -9,6 +9,7 @@
 - Structured errors in `errors[]` (`code`, `scanner`, `namespace`, `resource`, `retryable`, `retry_after_seconds`) and documented exit codes (0 ok, 1 unexpected, 2 invalid input, 3 cluster unreachable/forbidden, 4 partial results).
 - `-o json` prints `{"error": {...}}` on stdout for fatal errors.
 - `pkg/api.Scan` library entry point.
+- ArgoCD Applications on a private Helm repository are checked with the credentials in ArgoCD's own repository / repo-creds secrets (type `helm`, exact URL or prefix match).
 
 ### Changed
 - Flags override the config file only when set: `scanning.batch_size`, `scanning.concurrency` and `scanning.timeout` in the config now take effect. `scanning.timeout` defaults to 5m (matching `--timeout`).
@@ -23,6 +24,12 @@
 - A scan that can't read the cluster now fails (exit 3) instead of printing an empty table with exit 0. ArgoCD and Flux list errors are reported instead of being swallowed.
 - ArgoCD git sources: Chart.yaml is parsed with a real YAML parser (flush-left dependency lists were mis-read).
 - `compat cluster` checks chart names (not release names), reports `unknown` (not `incompatible`) for charts the engine doesn't track, and URL-escapes names and versions.
+- ArgoCD: a range or wildcard `targetRevision` (`18.*`) reports the version the controller resolved it to (`status.sync.revision(s)`). Schemeless OCI chart sources (`repoURL: registry-1.docker.io/bitnamicharts`) report `oci_not_supported`.
+- Flux: the current version and chart name come from what helm-controller deployed (`status.history`, or `status.lastAppliedRevision` on v2beta1), so ranges, `chartRef` and git-path charts report the real chart. Charts built from a GitRepository or Bucket report `not_a_chart_repo`.
+- `scan --all` lists each Flux-managed Helm release once (as the Flux row), not twice.
+- The MCP server is built on the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) and speaks MCP 2026-07-28 and earlier revisions back to 2024-11-05. Tool arguments and results are validated against their JSON Schemas.
+- Dependencies updated and pinned exactly: Go 1.27, `k8s.io/client-go` v0.38.0, cobra v1.10.2, viper v1.21.0; `gopkg.in/yaml.v3` replaced by its maintained successor `go.yaml.in/yaml/v3`. CI actions are pinned by commit SHA and GoReleaser by version; Dependabot keeps both current.
+- Helm release records are decoded directly instead of through the Helm SDK, which removes most of the dependency tree.
 
 ### Removed
 - `scan --watch`, `--dry-run` and `--no-cache`: they never did anything.
