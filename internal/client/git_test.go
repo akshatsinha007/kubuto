@@ -123,6 +123,46 @@ func TestBuildRawURL_GitLab(t *testing.T) {
 	}
 }
 
+func TestBuildRawURLs_GiteaFallback(t *testing.T) {
+	client := NewGitClient("")
+
+	urls := client.buildRawURLs("http://54.253.54.44:30300/gitea_admin/kubuto-demo.git", "git-chart", "main")
+	if len(urls) != 2 {
+		t.Fatalf("expected 2 candidate URLs, got %d: %v", len(urls), urls)
+	}
+	wantGitLab := "http://54.253.54.44:30300/gitea_admin/kubuto-demo/-/raw/main/git-chart/Chart.yaml"
+	wantGitea := "http://54.253.54.44:30300/gitea_admin/kubuto-demo/raw/branch/main/git-chart/Chart.yaml"
+	if urls[0] != wantGitLab || urls[1] != wantGitea {
+		t.Errorf("buildRawURLs() = %v, want [%s %s]", urls, wantGitLab, wantGitea)
+	}
+
+	hinted := client.buildRawURLs("https://gitea.example.com/org/repo", "", "main")
+	if len(hinted) != 2 || hinted[0] != "https://gitea.example.com/org/repo/raw/branch/main/Chart.yaml" {
+		t.Errorf("gitea-hinted buildRawURLs() = %v, want Gitea URL first", hinted)
+	}
+}
+
+func TestFetchChartYaml_GiteaRawFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/org/repo/raw/branch/main/charts/app/Chart.yaml" {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("Not Found"))
+			return
+		}
+		w.Write([]byte("name: gitea-chart\nversion: 1.2.3\n"))
+	}))
+	defer server.Close()
+
+	client := NewGitClient("")
+	chart, err := client.FetchChartYamlWithAuth(context.Background(), server.URL+"/org/repo", "charts/app", "main", GitAuth{})
+	if err != nil {
+		t.Fatalf("FetchChartYamlWithAuth() error: %v", err)
+	}
+	if chart.Name != "gitea-chart" || chart.Version != "1.2.3" {
+		t.Errorf("got chart %+v, want gitea-chart 1.2.3", chart)
+	}
+}
+
 func TestParseChartYaml_JSON(t *testing.T) {
 	data := []byte(`{
 		"name": "argo-cd",

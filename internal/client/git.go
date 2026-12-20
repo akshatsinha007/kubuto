@@ -8,6 +8,7 @@ import (
 	"go.yaml.in/yaml/v3"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -128,12 +129,69 @@ func (g *GitClient) FetchChartYamlWithAuth(ctx context.Context, repo, path, bran
 		return g.fetchFromGitLabWithAuth(ctx, repo, path, branch, auth)
 	}
 
-	// Fallback: raw URL
-	rawURL := g.buildRawURL(repo, path, branch)
-	if rawURL == "" {
+	// Fallback: raw URL. Self-hosted Git servers do not share one raw
+	// file URL convention: GitLab uses `/-/raw/<branch>/<path>`, while
+	// Gitea/Forgejo use `/raw/branch/<branch>/<path>`. Try the primary
+	// and, on a 404 from a generic host, the alternate before giving up.
+	rawURLs := g.buildRawURLs(repo, path, branch)
+	if len(rawURLs) == 0 {
 		return nil, fmt.Errorf("cannot determine raw URL for repo: %s", repo)
 	}
-	return g.fetchRawWithAuth(ctx, rawURL, auth)
+	var lastErr error
+	for i, rawURL := range rawURLs {
+		chart, err := g.fetchRawWithAuth(ctx, rawURL, auth)
+		if err == nil {
+			return chart, nil
+		}
+		lastErr = err
+		if i+1 < len(rawURLs) && !isRawNotFound(err) {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+func isRawNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "raw URL returned 404")
+}
+
+// buildRawURLs returns raw Chart.yaml URLs to try for repo, in order.
+// GitHub is handled via its API before this path; for GitLab and generic
+// hosts we include both the GitLab-style and Gitea-style URL.
+func (g *GitClient) buildRawURLs(repo, path, branch string) []string {
+	primary := g.buildRawURL(repo, path, branch)
+	if primary == "" {
+		return nil
+	}
+	urls := []string{primary}
+	trimmedRepo := strings.TrimSuffix(strings.TrimSuffix(repo, ".git"), "/")
+	if strings.Contains(trimmedRepo, "github.com") || strings.Contains(trimmedRepo, "gitlab.com") {
+		return urls
+	}
+	chartPath := strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/")
+	if chartPath != "" {
+		chartPath += "/"
+	}
+	chartPath += "Chart.yaml"
+	giteaURL := fmt.Sprintf("%s/raw/branch/%s/%s", trimmedRepo, branch, chartPath)
+	gitlabURL := fmt.Sprintf("%s/-/raw/%s/%s", trimmedRepo, branch, chartPath)
+	// If the host name hints at Gitea/Forgejo/Codeberg, prefer its native
+	// URL; otherwise prefer the existing GitLab-style path and fall back.
+	hostHint := trimmedRepo
+	if u, err := url.Parse(trimmedRepo); err == nil && u.Host != "" {
+		hostHint = u.Host
+	}
+	hostHint = strings.ToLower(hostHint)
+	if strings.Contains(hostHint, "gitea") || strings.Contains(hostHint, "forgejo") || strings.Contains(hostHint, "codeberg") {
+		return []string{giteaURL, gitlabURL}
+	}
+	if primary != gitlabURL {
+		urls = append(urls, gitlabURL)
+	}
+	if primary != giteaURL {
+		urls = append(urls, giteaURL)
+	}
+	return urls
 }
 
 // applyAuth attaches the appropriate auth header to a request.
