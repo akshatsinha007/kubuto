@@ -140,7 +140,7 @@ const scanInputSchema = `{
   "properties": {
     "namespaces": {"type": "array", "items": {"type": "string"}, "description": "Namespaces to scan. Omit for the whole cluster."},
     "gitops": {"type": "string", "enum": ["none", "argocd", "flux", "all"], "default": "all", "description": "GitOps sources to include alongside Helm releases."},
-    "include_images": {"type": "boolean", "default": false, "description": "Also check container image tags of Deployments, DaemonSets and StatefulSets (slower; queries image registries)."},
+    "include_images": {"type": "boolean", "default": false, "description": "Also check container image tags of Deployments, DaemonSets, StatefulSets, CronJobs, Jobs and standalone Pods (slower; queries image registries)."},
     "status": {"type": "array", "items": {"type": "string", "enum": ["current", "patch", "minor", "major", "deprecated", "unknown", "digest-update", "pinned-digest"]}, "description": "Only return rows with these update statuses."},
     "destination_cluster": {"type": "string", "description": "Only ArgoCD rows deployed to this destination (server URL, cluster name or namespace)."}
   },

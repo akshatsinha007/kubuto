@@ -77,6 +77,7 @@ var otherReasonNotes = []struct {
 	{types.StatusReasonRepoUnknown, "no repository could be determined"},
 	{types.StatusReasonSourceNotFound, "GitOps source object not found"},
 	{types.StatusReasonVersionUnparseable, "current version is not a semantic version"},
+	{types.StatusReasonFloatingTag, "image uses a floating tag such as latest; pin a version to check it"},
 	{types.StatusReasonVersionRange, "version is a range, not a single version"},
 	{types.StatusReasonNotAChartRepo, "source is not a Helm chart repository"},
 }

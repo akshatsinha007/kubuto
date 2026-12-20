@@ -127,6 +127,7 @@ For each discovered resource, `kubuto` fetches its chart repository's `index.yam
 | `source_not_found` | A Flux HelmRelease points at a source object that doesn't exist. |
 | `git_pinned` | The source is a git revision, not a chart version. |
 | `version_unparseable` / `version_range` | The current version isn't a single semantic version. |
+| `floating_tag` | The image uses a tag such as `latest` or `stable` that names no version. Pin a version or digest to get update checks. |
 | `not_a_chart_repo` | The chart is built from a git repo or bucket, not published in a Helm repository. |
 
 For GitOps rows, `current_version` is what is actually deployed where the controller records it: an ArgoCD Application with a range or wildcard `targetRevision` reports the version in `status.sync.revision`, and a Flux HelmRelease reports the chart helm-controller installed (`status.history`). ArgoCD Applications on a private Helm repository are checked with the credentials ArgoCD already stores for that repository. A Helm release that Flux manages appears once, as its Flux row.

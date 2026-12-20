@@ -152,8 +152,12 @@ const (
 	StatusReasonChartNotInRepo StatusReason = "chart_not_in_repo"
 	// No repository could be determined for the chart.
 	StatusReasonRepoUnknown StatusReason = "repo_unknown"
-	// The current version is not a semantic version (e.g. "latest").
+	// The current version could not be read as a version.
 	StatusReasonVersionUnparseable StatusReason = "version_unparseable"
+	// The image uses a floating tag (`latest`, `stable`, `lts-alpine`)
+	// that names no version, so there is nothing to compare. Pin a
+	// versioned tag or a digest to get update checks.
+	StatusReasonFloatingTag StatusReason = "floating_tag"
 	// The current version is a semver range (Flux `>=1.0.0 <2.0.0`), so
 	// there is no single deployed version to compare.
 	StatusReasonVersionRange StatusReason = "version_range"

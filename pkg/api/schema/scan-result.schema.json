@@ -55,7 +55,7 @@
         "latest_prerelease": {"type": "string", "description": "Highest pre-release version newer than current/latest stable, exactly as published; omitted when none."},
         "repository": {"type": "string"},
         "update_status": {"type": "string", "enum": ["current", "patch-available", "minor-available", "major-available", "unknown", "deprecated", "digest-update-available", "pinned-digest"]},
-        "status_reason": {"type": "string", "description": "Why a row is unknown. Known values: oci_not_supported, private_repo, git_pinned, repo_unreachable, chart_not_in_repo, repo_unknown, version_unparseable, version_range, source_not_found, not_a_chart_repo. New values may be added."},
+        "status_reason": {"type": "string", "description": "Why a row is unknown. Known values: oci_not_supported, private_repo, git_pinned, repo_unreachable, chart_not_in_repo, repo_unknown, version_unparseable, version_range, floating_tag, source_not_found, not_a_chart_repo. New values may be added."},
         "security_risk": {"type": "string", "description": "Reserved; not computed yet, so omitted."},
         "confidence": {"type": "number", "description": "Reserved; not computed yet, so omitted."},
         "labels": {"type": ["object", "null"], "additionalProperties": {"type": "string"}, "description": "For images: workload and container."},
