@@ -22,12 +22,13 @@ func FormatTo(result *types.ScanResult, format string, exportPath string) error 
 	var err error
 
 	switch format {
-	case "table":
+	case "table", "wide":
+		wide := format == "wide"
 		if exportPath != "" {
 			// Table format to file — render as text
-			output = renderTableText(result)
+			output = renderTableText(result, wide)
 		} else {
-			RenderTable(result)
+			renderTable(result, wide)
 			return nil
 		}
 	case "json":
@@ -60,7 +61,7 @@ func FormatTo(result *types.ScanResult, format string, exportPath string) error 
 }
 
 // renderTableText renders scan results as a simple text table (for file export).
-func renderTableText(result *types.ScanResult) string {
+func renderTableText(result *types.ScanResult, wide bool) string {
 	if len(result.Resources) == 0 {
 		return "No resources found.\n"
 	}
@@ -74,6 +75,12 @@ func renderTableText(result *types.ScanResult) string {
 	headerFmt := "%-30s %-20s %-20s %-15s %-15s %-20s"
 	headerArgs := []interface{}{"NAME", "NAMESPACE", "TYPE", "CURRENT", "LATEST", "STATUS"}
 	rowFmt := "%-30s %-20s %-20s %-15s %-15s %-20s"
+
+	if wide {
+		headerFmt += " %-20s %-15s"
+		headerArgs = append(headerArgs, "REASON", "PRERELEASE")
+		rowFmt += " %-20s %-15s"
+	}
 
 	if hasDestination {
 		headerFmt += " %-25s"
@@ -89,6 +96,9 @@ func renderTableText(result *types.ScanResult) string {
 	lines = append(lines, fmt.Sprintf(headerFmt, headerArgs...))
 	for _, r := range result.Resources {
 		rowArgs := []interface{}{r.Name, r.Namespace, string(r.Type), r.CurrentVersion, r.LatestVersion, string(r.UpdateStatus)}
+		if wide {
+			rowArgs = append(rowArgs, string(r.StatusReason), r.LatestPrerelease)
+		}
 		if hasDestination {
 			rowArgs = append(rowArgs, DestinationDisplay(r))
 		}

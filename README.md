@@ -47,6 +47,8 @@ export KUBECONFIG=~/.kube/config     # kubuto uses whatever cluster kubectl woul
 kubuto scan                          # every Helm release + its latest upstream version
 kubuto scan --all                    # also include ArgoCD- and Flux-deployed charts
 kubuto scan --filter major-available # only what has a major version bump waiting
+kubuto scan -o wide                  # add why a row is unknown and any newer pre-release
+kubuto scan --context staging        # pick a kubeconfig context without switching kubectl
 kubuto scan -o json | jq '.resources[].name'
 ```
 

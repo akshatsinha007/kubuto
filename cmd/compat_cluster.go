@@ -138,7 +138,7 @@ func runCompatCluster(cmd *cobra.Command, args []string) error {
 	}
 
 	// Summary message for table output
-	if outputFormat == "table" && exportPath == "" {
+	if (outputFormat == "table" || outputFormat == "wide") && exportPath == "" {
 		output.PrintTransparencyNotes(cmd.ErrOrStderr(), result.Resources)
 		if breaking > 0 {
 			fmt.Printf("\n⚠️  %d chart(s) will break on K8s %s\n", breaking, k8sVersion)
@@ -161,7 +161,7 @@ func init() {
 	compatClusterCmd.Flags().String("gitops", "", "GitOps provider (argocd, flux, all, none) — 'all' includes helm releases too, same as 'kubuto scan --all'")
 	compatClusterCmd.Flags().String("gitops-namespace", "", "Override default namespace for GitOps provider")
 	compatClusterCmd.Flags().String("engine-url", "", "Override engine URL from config")
-	compatClusterCmd.Flags().StringP("output", "o", "table", "Output format (table, json, yaml)")
+	compatClusterCmd.Flags().StringP("output", "o", "table", "Output format (table, wide, json, yaml); wide adds the reason and pre-release columns")
 	compatClusterCmd.Flags().String("export", "", "Export results to file")
 	compatClusterCmd.Flags().String("sort-by", "name", "Sort results by field (name,namespace,status,risk,destination)")
 	compatClusterCmd.Flags().StringSlice("filter", []string{}, "Filter results (current,patch,minor,major,deprecated)")

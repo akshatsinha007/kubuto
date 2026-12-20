@@ -120,10 +120,10 @@ func writeJSONError(w io.Writer, e *errs.Error) {
 // validateOutputFormat rejects unknown -o values before any work runs.
 func validateOutputFormat(format string) error {
 	switch format {
-	case "table", "json", "yaml":
+	case "table", "wide", "json", "yaml":
 		return nil
 	}
-	return errs.InvalidInput("unsupported output format %q (valid: table, json, yaml)", format)
+	return errs.InvalidInput("unsupported output format %q (valid: table, wide, json, yaml)", format)
 }
 
 func init() {
