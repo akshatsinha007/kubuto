@@ -133,6 +133,9 @@ func runScan(cmd *cobra.Command, args []string) error {
 	if err := applyScanFlagOverrides(flags, cfg); err != nil {
 		return err
 	}
+	if kubeContext, _ := flags.GetString("context"); kubeContext != "" {
+		cfg.Cluster.Context = kubeContext
+	}
 
 	// Global git credential fallback — used only when a git source's
 	// repo has no matching ArgoCD secret and no per-repo/per-prefix
@@ -212,6 +215,7 @@ func printScanErrors(w io.Writer, scanErrs []types.ScanError) {
 func init() {
 	rootCmd.AddCommand(scanCmd)
 
+	scanCmd.Flags().String("context", "", "kubeconfig context to scan (default: current context)")
 	scanCmd.Flags().StringSlice("type", []string{"helm"}, "Resource types to scan (helm, image)")
 	scanCmd.Flags().Bool("all", false, "Scan helm + flux + argocd in one pass (excludes images; mutually exclusive with --gitops)")
 	scanCmd.Flags().StringP("output", "o", "table", "Output format (table, wide, json, yaml); wide adds the reason and pre-release columns")

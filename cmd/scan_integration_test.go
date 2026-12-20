@@ -346,3 +346,22 @@ func loadTestConfig(t *testing.T, body string) *config.Config {
 	require.NoError(t, err)
 	return cfg
 }
+
+func TestScanIntegration_ContextFlag(t *testing.T) {
+	base := setupScanEnv(t, "ok")
+	kc := base[1]
+	raw, err := os.ReadFile(kc)
+	require.NoError(t, err)
+	// Make the current context a dead cluster; "fake" still works.
+	multi := strings.Replace(string(raw), "current-context: fake", "current-context: dead", 1)
+	multi = strings.Replace(multi, "clusters: [", "clusters: [{name: dead, cluster: {server: \"https://127.0.0.1:1\"}}, ", 1)
+	multi = strings.Replace(multi, "contexts: [", "contexts: [{name: dead, context: {cluster: dead, user: u}}, ", 1)
+	require.NoError(t, os.WriteFile(kc, []byte(multi), 0o600))
+
+	code, _, _ := runKubuto(t, append([]string{"scan", "-o", "json"}, base...)...)
+	assert.Equal(t, errs.ExitClusterFail, code, "current context is the dead cluster")
+
+	code, stdout, stderr := runKubuto(t, append([]string{"scan", "-o", "json", "--context", "fake"}, base...)...)
+	require.Equal(t, errs.ExitOK, code, "stderr: %s", stderr)
+	assert.Contains(t, stdout, `"cluster_name": "fake"`)
+}

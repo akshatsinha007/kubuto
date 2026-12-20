@@ -80,6 +80,9 @@ func runCompatCluster(cmd *cobra.Command, args []string) error {
 	if kubeconfig != "" {
 		cfg.Cluster.Kubeconfig = kubeconfig
 	}
+	if kubeContext, _ := flags.GetString("context"); kubeContext != "" {
+		cfg.Cluster.Context = kubeContext
+	}
 
 	// Auto-detect K8s version if not provided
 	if k8sVersion == "" {
@@ -157,6 +160,7 @@ func runCompatCluster(cmd *cobra.Command, args []string) error {
 func init() {
 	compatCmd.AddCommand(compatClusterCmd)
 
+	compatClusterCmd.Flags().String("context", "", "kubeconfig context to scan (default: current context)")
 	compatClusterCmd.Flags().String("target-k8s-version", "", "Target Kubernetes version (auto-detected from cluster if not provided)")
 	compatClusterCmd.Flags().String("gitops", "", "GitOps provider (argocd, flux, all, none) — 'all' includes helm releases too, same as 'kubuto scan --all'")
 	compatClusterCmd.Flags().String("gitops-namespace", "", "Override default namespace for GitOps provider")
