@@ -17,57 +17,43 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/akshatsinha007/kubuto/internal/config"
 )
 
-// testClient drives a Server over in-memory pipes, like an MCP host would.
-type testClient struct {
-	t      *testing.T
-	in     *io.PipeWriter
-	out    *bufio.Scanner
-	nextID int
-	done   chan error
-}
-
-func startServer(t *testing.T, s *Server) *testClient {
+// connect runs s over in-memory transports and returns an SDK client
+// session, i.e. exactly what an MCP host would hold.
+func connect(t *testing.T, s *Server) *sdk.ClientSession {
 	t.Helper()
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
-	c := &testClient{t: t, in: inW, out: bufio.NewScanner(outR), done: make(chan error, 1)}
-	c.out.Buffer(make([]byte, 0, 1024*1024), 16*1024*1024)
-	go func() {
-		c.done <- s.Serve(context.Background(), inR, outW)
-		_ = outW.Close()
-	}()
-	t.Cleanup(func() { _ = inW.Close() })
-	return c
+	ctx := context.Background()
+	serverT, clientT := sdk.NewInMemoryTransports()
+	ss, err := s.SDK().Connect(ctx, serverT, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := sdk.NewClient(&sdk.Implementation{Name: "test-host", Version: "1.0"}, nil).Connect(ctx, clientT, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
 }
 
-func (c *testClient) send(v any) {
-	data, _ := json.Marshal(v)
-	_, err := c.in.Write(append(data, '\n'))
-	require.NoError(c.t, err)
-}
-
-// call sends a request and returns its response (responses to other ids
-// are not expected in these sequential tests).
-func (c *testClient) call(method string, params any) map[string]any {
-	c.nextID++
-	c.send(map[string]any{"jsonrpc": "2.0", "id": c.nextID, "method": method, "params": params})
-	require.True(c.t, c.out.Scan(), "no response to %s", method)
-	var resp map[string]any
-	require.NoError(c.t, json.Unmarshal(c.out.Bytes(), &resp))
-	assert.Equal(c.t, float64(c.nextID), resp["id"])
-	return resp
-}
-
-func result(t *testing.T, resp map[string]any) map[string]any {
+func callTool(t *testing.T, cs *sdk.ClientSession, name string, args any) (*sdk.CallToolResult, string) {
 	t.Helper()
-	require.Nil(t, resp["error"], "unexpected RPC error: %v", resp["error"])
-	return resp["result"].(map[string]any)
+	res, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: name, Arguments: args})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.Content)
+	return res, res.Content[0].(*sdk.TextContent).Text
+}
+
+func structured(t *testing.T, res *sdk.CallToolResult) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(res.StructuredContent)
+	require.NoError(t, err)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(data, &m))
+	return m
 }
 
 // fakeEnv starts a fake Kubernetes API server (Helm release secrets) and
@@ -126,34 +112,76 @@ users: [{name: u, user: {token: t}}]
 func TestMCP_InitializeAndListTools(t *testing.T) {
 	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", ""), Version: "test"})
 	require.NoError(t, err)
-	c := startServer(t, s)
+	cs := connect(t, s)
 
-	init := result(t, c.call("initialize", map[string]any{"protocolVersion": "2025-06-18"}))
-	assert.Equal(t, "2025-06-18", init["protocolVersion"])
-	assert.Contains(t, init["instructions"], "status_reason")
+	init := cs.InitializeResult()
+	t.Logf("negotiated protocol %s", init.ProtocolVersion)
+	assert.Equal(t, sdk.SupportedProtocolVersions()[0], init.ProtocolVersion, "SDK client uses the newest revision")
+	assert.Equal(t, "kubuto", init.ServerInfo.Name)
+	assert.Equal(t, "test", init.ServerInfo.Version)
+	assert.Contains(t, init.Instructions, "status_reason")
+	require.NotNil(t, init.Capabilities.Tools)
+	require.NotNil(t, init.Capabilities.Resources)
 
-	// unknown revision → newest supported
-	init = result(t, c.call("initialize", map[string]any{"protocolVersion": "1999-01-01"}))
-	assert.Equal(t, SupportedProtocolVersions[0], init["protocolVersion"])
-
-	c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
-
-	tools := result(t, c.call("tools/list", nil))["tools"].([]any)
+	list, err := cs.ListTools(context.Background(), nil)
+	require.NoError(t, err)
 	var names []string
-	for _, raw := range tools {
-		tool := raw.(map[string]any)
-		names = append(names, tool["name"].(string))
-		ann := tool["annotations"].(map[string]any)
-		assert.Equal(t, true, ann["readOnlyHint"], tool["name"])
-		assert.Equal(t, true, ann["idempotentHint"], tool["name"])
-		assert.Equal(t, false, ann["destructiveHint"], tool["name"])
-		assert.NotNil(t, tool["inputSchema"])
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+		require.NotNil(t, tool.Annotations, tool.Name)
+		assert.True(t, tool.Annotations.ReadOnlyHint, tool.Name)
+		assert.True(t, tool.Annotations.IdempotentHint, tool.Name)
+		require.NotNil(t, tool.Annotations.DestructiveHint)
+		assert.False(t, *tool.Annotations.DestructiveHint, tool.Name)
+		assert.NotNil(t, tool.InputSchema, tool.Name)
+		assert.NotNil(t, tool.OutputSchema, tool.Name)
 	}
 	// No engine configured → compat tools are not offered.
-	assert.Equal(t, []string{"scan_cluster", "get_latest_chart_version"}, names)
+	assert.ElementsMatch(t, []string{"scan_cluster", "get_latest_chart_version"}, names)
+}
 
-	resp := c.call("nope/method", nil)
-	assert.Equal(t, float64(codeMethodNotFound), resp["error"].(map[string]any)["code"])
+// TestMCP_ProtocolVersionNegotiation speaks raw JSON-RPC over the stdio
+// framing (one JSON object per line) like an older host would, sending
+// the legacy initialize handshake for every revision the SDK supports
+// plus an unknown one. The handshake is deprecated from 2026-07-28 on, so
+// it answers at most 2025-11-25; newer clients negotiate per request
+// (covered by the SDK-client tests above, which use the latest revision).
+func TestMCP_ProtocolVersionNegotiation(t *testing.T) {
+	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", "")})
+	require.NoError(t, err)
+	supported := sdk.SupportedProtocolVersions()
+	require.NotEmpty(t, supported)
+
+	for _, asked := range append(supported, "1999-01-01") {
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { _ = s.Serve(ctx, inR, outW); _ = outW.Close(); close(done) }()
+
+		req := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":%q,"capabilities":{},"clientInfo":{"name":"raw","version":"1"}}}`+"\n", asked)
+		_, err := inW.Write([]byte(req))
+		require.NoError(t, err)
+		sc := bufio.NewScanner(outR)
+		require.True(t, sc.Scan(), asked)
+		var resp struct {
+			Result struct {
+				ProtocolVersion string `json:"protocolVersion"`
+			} `json:"result"`
+			Error any `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(sc.Bytes(), &resp), sc.Text())
+		require.Nil(t, resp.Error, asked)
+		switch {
+		case asked == "1999-01-01", asked >= "2026-07-28":
+			assert.Equal(t, "2025-11-25", resp.Result.ProtocolVersion, "asked %s", asked)
+		default:
+			assert.Equal(t, asked, resp.Result.ProtocolVersion)
+		}
+		_ = inW.Close()
+		cancel()
+		<-done
+	}
 }
 
 func TestMCP_CompatToolsOnlyWithEngineKey(t *testing.T) {
@@ -165,15 +193,17 @@ func TestMCP_CompatToolsOnlyWithEngineKey(t *testing.T) {
 func TestMCP_ScanCluster(t *testing.T) {
 	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", ""), Version: "test"})
 	require.NoError(t, err)
-	c := startServer(t, s)
+	cs := connect(t, s)
 
-	res := result(t, c.call("tools/call", map[string]any{"name": "scan_cluster", "arguments": map[string]any{}}))
-	require.Equal(t, false, res["isError"], "%v", res["content"])
-	text := res["content"].([]any)[0].(map[string]any)["text"].(string)
+	res, text := callTool(t, cs, "scan_cluster", map[string]any{})
+	require.False(t, res.IsError, text)
 	assert.Contains(t, text, `cluster "test-cluster"`)
 	assert.Contains(t, text, "1 have a newer version")
+	// Second content block is the same result as JSON text.
+	require.Len(t, res.Content, 2)
+	assert.True(t, json.Valid([]byte(res.Content[1].(*sdk.TextContent).Text)))
 
-	sc := res["structuredContent"].(map[string]any)
+	sc := structured(t, res)
 	rows := sc["resources"].([]any)
 	require.Len(t, rows, 1)
 	row := rows[0].(map[string]any)
@@ -187,15 +217,15 @@ func TestMCP_ScanCluster(t *testing.T) {
 func TestMCP_ToolArgumentsCannotChangeCluster(t *testing.T) {
 	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", "")})
 	require.NoError(t, err)
-	c := startServer(t, s)
+	cs := connect(t, s)
 	for _, args := range []map[string]any{
 		{"kubeconfig": "/etc/kubernetes/admin.conf"},
 		{"context": "prod"},
 		{"gitops": "jenkins"},
+		{"namespaces": "kube-system"},
 	} {
-		res := result(t, c.call("tools/call", map[string]any{"name": "scan_cluster", "arguments": args}))
-		assert.Equal(t, true, res["isError"], "args %v", args)
-		text := res["content"].([]any)[0].(map[string]any)["text"].(string)
+		res, text := callTool(t, cs, "scan_cluster", args)
+		assert.True(t, res.IsError, "args %v", args)
 		assert.Contains(t, text, `"code":"INVALID_INPUT"`, "args %v", args)
 	}
 }
@@ -211,10 +241,9 @@ func TestMCP_ScanClusterUnreachableIsToolError(t *testing.T) {
 	}
 	s, err := NewServer(Options{LoadConfig: load})
 	require.NoError(t, err)
-	c := startServer(t, s)
-	res := result(t, c.call("tools/call", map[string]any{"name": "scan_cluster", "arguments": map[string]any{"gitops": "none"}}))
-	assert.Equal(t, true, res["isError"])
-	text := res["content"].([]any)[0].(map[string]any)["text"].(string)
+	cs := connect(t, s)
+	res, text := callTool(t, cs, "scan_cluster", map[string]any{"gitops": "none"})
+	assert.True(t, res.IsError)
 	var body struct {
 		Error struct {
 			Code      string `json:"code"`
@@ -230,7 +259,7 @@ func TestMCP_ScanClusterUnreachableIsToolError(t *testing.T) {
 func TestMCP_GetLatestChartVersion(t *testing.T) {
 	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", "")})
 	require.NoError(t, err)
-	c := startServer(t, s)
+	cs := connect(t, s)
 
 	repo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -244,15 +273,9 @@ func TestMCP_GetLatestChartVersion(t *testing.T) {
 	}))
 	defer repo.Close()
 
-	call := func(args map[string]any) (bool, string, map[string]any) {
-		res := result(t, c.call("tools/call", map[string]any{"name": "get_latest_chart_version", "arguments": args}))
-		text := res["content"].([]any)[0].(map[string]any)["text"].(string)
-		sc, _ := res["structuredContent"].(map[string]any)
-		return res["isError"].(bool), text, sc
-	}
-
-	isErr, _, sc := call(map[string]any{"repo_url": repo.URL + "/public", "chart": "app"})
-	require.False(t, isErr)
+	res, text := callTool(t, cs, "get_latest_chart_version", map[string]any{"repo_url": repo.URL + "/public", "chart": "app"})
+	require.False(t, res.IsError, text)
+	sc := structured(t, res)
 	assert.Equal(t, "v1.4.0", sc["latest_version"])
 	assert.Equal(t, "v2.0.0-beta.1", sc["latest_prerelease"])
 
@@ -262,43 +285,49 @@ func TestMCP_GetLatestChartVersion(t *testing.T) {
 		`{"repo_url":"oci://ghcr.io/x","chart":"app"}`:          "INVALID_INPUT",
 		`{"repo_url":"file:///etc/passwd","chart":"app"}`:       "INVALID_INPUT",
 		`{"repo_url":"http://127.0.0.1:1","chart":"app"}`:       "REPO_UNREACHABLE",
+		`{"chart":"app"}`: "INVALID_INPUT",
 	} {
 		var a map[string]any
 		require.NoError(t, json.Unmarshal([]byte(args), &a))
-		isErr, text, _ := call(a)
-		assert.True(t, isErr, args)
+		res, text := callTool(t, cs, "get_latest_chart_version", a)
+		assert.True(t, res.IsError, args)
 		assert.True(t, strings.Contains(text, `"code":"`+code+`"`), "%s → %s", args, text)
 	}
 }
 
-func TestMCP_ResourcesAndCancellation(t *testing.T) {
+func TestMCP_SchemaResource(t *testing.T) {
 	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", "")})
 	require.NoError(t, err)
+	cs := connect(t, s)
 
-	block := make(chan struct{})
-	s.AddTool(Tool{Name: "slow", InputSchema: json.RawMessage(`{"type":"object"}`),
-		Handler: func(ctx context.Context, _ json.RawMessage) ToolResult {
-			select {
-			case <-ctx.Done():
-			case <-block:
-			}
-			return ToolResult{Text: "done"}
-		}})
-	c := startServer(t, s)
+	list, err := cs.ListResources(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, list.Resources, 1)
+	read, err := cs.ReadResource(context.Background(), &sdk.ReadResourceParams{URI: "kubuto://schema/scan-result"})
+	require.NoError(t, err)
+	assert.Equal(t, "application/schema+json", read.Contents[0].MIMEType)
+	assert.Contains(t, read.Contents[0].Text, `"status_reason"`)
 
-	list := result(t, c.call("resources/list", nil))["resources"].([]any)
-	require.Len(t, list, 1)
-	read := result(t, c.call("resources/read", map[string]any{"uri": "kubuto://schema/scan-result"}))
-	content := read["contents"].([]any)[0].(map[string]any)
-	assert.Equal(t, "application/schema+json", content["mimeType"])
-	assert.Contains(t, content["text"], `"status_reason"`)
+	_, err = cs.ReadResource(context.Background(), &sdk.ReadResourceParams{URI: "kubuto://nope"})
+	assert.Error(t, err)
+}
 
-	// A cancelled call gets no response; the next request still works.
-	c.nextID++
-	slowID := c.nextID
-	c.send(map[string]any{"jsonrpc": "2.0", "id": slowID, "method": "tools/call", "params": map[string]any{"name": "slow"}})
-	c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": slowID}})
-	resp := c.call("ping", nil)
-	assert.NotNil(t, resp["result"])
-	close(block)
+// TestMCP_ResultsMatchOutputSchema guards the server-side output check:
+// a result that doesn't match the declared schema is reported as an
+// INTERNAL error instead of being sent.
+func TestMCP_ResultsMatchOutputSchema(t *testing.T) {
+	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", "")})
+	require.NoError(t, err)
+	require.NoError(t, s.addTool(Tool{
+		Name:         "bad",
+		InputSchema:  json.RawMessage(`{"type":"object"}`),
+		OutputSchema: json.RawMessage(`{"type":"object","required":["x"],"properties":{"x":{"type":"string"}}}`),
+		Handler: func(context.Context, json.RawMessage) ToolResult {
+			return ToolResult{Text: "ok", Structured: map[string]any{"x": 1}}
+		},
+	}))
+	cs := connect(t, s)
+	res, text := callTool(t, cs, "bad", map[string]any{})
+	assert.True(t, res.IsError)
+	assert.Contains(t, text, `"code":"INTERNAL"`)
 }

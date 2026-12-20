@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/akshatsinha007/kubuto/internal/client"
 	"github.com/akshatsinha007/kubuto/internal/compat"
@@ -67,12 +69,13 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, err
 	}
 
-	s := &Server{Name: "kubuto", Version: opts.Version, Instructions: instructions}
+	s := &Server{sdk: sdk.NewServer(
+		&sdk.Implementation{Name: "kubuto", Title: "Kubuto", Version: opts.Version},
+		&sdk.ServerOptions{Instructions: instructions, Logger: slog.New(logr.ToSlogHandler(opts.Logger))},
+	)}
 	k := &kubutoTools{opts: opts}
 
-	readOnly := &ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: true}
-
-	s.AddTool(Tool{
+	tools := []Tool{{
 		Name:  "scan_cluster",
 		Title: "Scan cluster for chart and image updates",
 		Description: "Discover Helm releases, ArgoCD Applications and Flux HelmReleases (and optionally container images) " +
@@ -80,47 +83,45 @@ func NewServer(opts Options) (*Server, error) {
 			"Returns the full scan result (see resource " + api.ScanResultSchemaURI + ") plus a short summary.",
 		InputSchema:  json.RawMessage(scanInputSchema),
 		OutputSchema: json.RawMessage(api.ScanResultSchema),
-		Annotations:  readOnly,
 		Handler:      k.scanCluster,
-	})
-	s.AddTool(Tool{
+	}, {
 		Name:  "get_latest_chart_version",
 		Title: "Latest version of a Helm chart",
 		Description: "Look up the latest stable version of a chart in an HTTP(S) Helm chart repository (reads its index.yaml). " +
 			"Needs no cluster access. OCI registries are not supported yet.",
 		InputSchema:  json.RawMessage(latestInputSchema),
 		OutputSchema: json.RawMessage(latestOutputSchema),
-		Annotations:  readOnly,
 		Handler:      k.latestChartVersion,
-	})
-
+	}}
 	if cfg.Engine.URL != "" && cfg.Engine.APIKey != "" {
-		s.AddTool(Tool{
+		tools = append(tools, Tool{
 			Name:         "check_compat",
 			Title:        "Is a chart version compatible with a Kubernetes version?",
 			Description:  "Ask the Kubuto compatibility engine whether a chart version works on a target Kubernetes version, and which chart version is recommended for it.",
 			InputSchema:  json.RawMessage(checkCompatInputSchema),
 			OutputSchema: json.RawMessage(checkCompatOutputSchema),
-			Annotations:  readOnly,
 			Handler:      k.checkCompat,
-		})
-		s.AddTool(Tool{
+		}, Tool{
 			Name:  "compat_cluster",
 			Title: "Check deployed charts against a Kubernetes version",
 			Description: "Scan the cluster's Helm, ArgoCD and Flux charts and check each one against a target Kubernetes version " +
 				"with the compatibility engine. compat_status is unknown when the engine has no data for a chart.",
 			InputSchema:  json.RawMessage(compatClusterInputSchema),
 			OutputSchema: json.RawMessage(api.ScanResultSchema),
-			Annotations:  readOnly,
 			Handler:      k.compatCluster,
 		})
 	}
+	for _, t := range tools {
+		if err := s.addTool(t); err != nil {
+			return nil, err
+		}
+	}
 
-	s.AddResource(Resource{
+	s.addResource(Resource{
 		URI:         api.ScanResultSchemaURI,
 		Name:        "scan-result-schema",
 		Description: "JSON Schema of a kubuto scan result (scan_cluster / compat_cluster output and `kubuto scan -o json`).",
-		MimeType:    "application/schema+json",
+		MIMEType:    "application/schema+json",
 		Content:     api.ScanResultSchema,
 	})
 	return s, nil
