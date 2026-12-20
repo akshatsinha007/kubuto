@@ -43,14 +43,28 @@ import (
 // other row even when one repo is broken.
 //
 // This function never imports nor calls `internal/engine`. It does not
-// authenticate, does not consume rate-limit quota, and does not need an
-// API key.
+// consume rate-limit quota and does not need an API key.
 func ResolveLatestFromIndex(
 	ctx context.Context,
 	hc *client.HelmClient,
 	logger logr.Logger,
 	res *types.Resource,
 	repoURL, chartName, currentVersion string,
+) {
+	ResolveLatestFromIndexWithAuth(ctx, hc, logger, res, repoURL, chartName, currentVersion, client.BasicAuth{})
+}
+
+// ResolveLatestFromIndexWithAuth is ResolveLatestFromIndex for a private
+// chart repository: `auth` is sent as HTTP basic auth on the index.yaml
+// fetch. Callers only pass credentials that were stored for exactly this
+// repository (see helmRepoAuth).
+func ResolveLatestFromIndexWithAuth(
+	ctx context.Context,
+	hc *client.HelmClient,
+	logger logr.Logger,
+	res *types.Resource,
+	repoURL, chartName, currentVersion string,
+	auth client.BasicAuth,
 ) {
 	if hc == nil || res == nil {
 		return
@@ -81,7 +95,7 @@ func ResolveLatestFromIndex(
 		return
 	}
 
-	versions, err := hc.GetChartVersions(ctx, repoURL, chartName)
+	versions, err := hc.GetChartVersionsWithAuth(ctx, repoURL, chartName, auth)
 	if err != nil {
 		logger.V(1).Info("scan: failed to fetch index.yaml; LatestVersion left blank",
 			"repo", repoURL, "chart", chartName, "error", err)

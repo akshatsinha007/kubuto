@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -285,7 +286,7 @@ func (s *ArgoCDScanner) processApplication(ctx context.Context, app unstructured
 		// entirely instead of being reported.
 		sources, sFound, sErr := unstructured.NestedSlice(app.Object, "spec", "sources")
 		if sErr == nil && sFound && len(sources) > 0 {
-			return s.processMultiSource(ctx, app.GetName(), app.GetNamespace(), sources, meta)
+			return s.processMultiSource(ctx, app.GetName(), app.GetNamespace(), sources, meta, repoSecrets)
 		}
 		return nil, fmt.Errorf("no source found in application %s", app.GetName())
 	}
@@ -301,7 +302,7 @@ func (s *ArgoCDScanner) processApplication(ctx context.Context, app unstructured
 	}
 
 	// Type 1: Direct Helm source. Always exactly one row.
-	res, err := s.processDirectHelmSource(ctx, app.GetName(), app.GetNamespace(), chart, targetRevision, repoURL, meta)
+	res, err := s.processDirectHelmSource(ctx, app.GetName(), app.GetNamespace(), chart, targetRevision, repoURL, meta, repoSecrets)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +356,7 @@ func applicationSetOwner(app unstructured.Unstructured) string {
 // second git-path source) has no version of its own to report and is
 // skipped, rather than emitting a meaningless blank row — mirroring how
 // the dependency fan-out already skips deps with no name/repo.
-func (s *ArgoCDScanner) processMultiSource(ctx context.Context, name, ns string, sources []interface{}, meta appMeta) ([]types.Resource, error) {
+func (s *ArgoCDScanner) processMultiSource(ctx context.Context, name, ns string, sources []interface{}, meta appMeta, repoSecrets []repoSecret) ([]types.Resource, error) {
 	out := make([]types.Resource, 0, len(sources))
 	for _, raw := range sources {
 		src, ok := raw.(map[string]interface{})
@@ -387,7 +388,7 @@ func (s *ArgoCDScanner) processMultiSource(ctx context.Context, name, ns string,
 
 		// Latest-version lookup against this source's own repo — same
 		// path as a single-source Direct Helm application.
-		ResolveLatestFromIndex(ctx, s.helmClient, s.logger, &res, repoURL, chart, targetRevision)
+		ResolveLatestFromIndexWithAuth(ctx, s.helmClient, s.logger, &res, repoURL, chart, targetRevision, helmRepoAuth(repoURL, repoSecrets))
 
 		out = append(out, res)
 	}
@@ -404,7 +405,7 @@ func (s *ArgoCDScanner) processMultiSource(ctx context.Context, name, ns string,
 // Argo `spec.source.repoURL` for direct Helm sources is always an
 // http(s) chart repo (or oci://); both cases are handled correctly by
 // `ResolveLatestFromIndex` (the latter as a no-op).
-func (s *ArgoCDScanner) processDirectHelmSource(ctx context.Context, name, ns, chart, version, repoURL string, meta appMeta) (*types.Resource, error) {
+func (s *ArgoCDScanner) processDirectHelmSource(ctx context.Context, name, ns, chart, version, repoURL string, meta appMeta, repoSecrets []repoSecret) (*types.Resource, error) {
 	res := types.Resource{
 		Name:                 name,
 		Namespace:            ns,
@@ -418,8 +419,9 @@ func (s *ArgoCDScanner) processDirectHelmSource(ctx context.Context, name, ns, c
 	}
 
 	// Resolve LatestVersion via direct index.yaml fetch — same path
-	// `helm.go` uses. Engine is intentionally NOT consulted here.
-	ResolveLatestFromIndex(ctx, s.helmClient, s.logger, &res, repoURL, chart, version)
+	// `helm.go` uses, with the repository's ArgoCD credentials when it
+	// has any. Engine is intentionally NOT consulted here.
+	ResolveLatestFromIndexWithAuth(ctx, s.helmClient, s.logger, &res, repoURL, chart, version, helmRepoAuth(repoURL, repoSecrets))
 
 	return &res, nil
 }
@@ -697,4 +699,62 @@ func hasURLPrefix(longer, shorter string) bool {
 		return true
 	}
 	return longer[len(shorter)] == '/'
+}
+
+// helmRepoAuth returns the basic-auth credentials ArgoCD itself would use
+// to read the Helm repository at repoURL, or the zero value when there are
+// none. Only `type: helm` secrets count, and the match is strict because
+// these credentials are about to be sent over the network:
+//
+//   - scheme and host must be identical;
+//   - a repository secret must name exactly this repository (path equal,
+//     ignoring a trailing slash);
+//   - a repo-creds secret must be a path-ancestor of it (its URL is a
+//     prefix template), and the longest such prefix wins.
+//
+// A repository secret beats any repo-creds template, as in ArgoCD.
+func helmRepoAuth(repoURL string, secrets []repoSecret) client.BasicAuth {
+	target, ok := parseRepoURL(repoURL)
+	if !ok {
+		return client.BasicAuth{}
+	}
+	var best *repoSecret
+	bestLen := -1
+	for i := range secrets {
+		sec := &secrets[i]
+		if sec.Type != "helm" || (sec.Username == "" && sec.Password == "") {
+			continue
+		}
+		cand, ok := parseRepoURL(sec.URL)
+		if !ok || cand.scheme != target.scheme || cand.host != target.host {
+			continue
+		}
+		if !sec.IsCreds {
+			if cand.path == target.path {
+				return client.BasicAuth{Username: sec.Username, Password: sec.Password}
+			}
+			continue
+		}
+		if (cand.path == "" || hasURLPrefix(target.path, cand.path)) && len(cand.path) > bestLen {
+			best, bestLen = sec, len(cand.path)
+		}
+	}
+	if best == nil {
+		return client.BasicAuth{}
+	}
+	return client.BasicAuth{Username: best.Username, Password: best.Password}
+}
+
+type repoURLParts struct{ scheme, host, path string }
+
+func parseRepoURL(raw string) (repoURLParts, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return repoURLParts{}, false
+	}
+	return repoURLParts{
+		scheme: u.Scheme,
+		host:   strings.ToLower(u.Host),
+		path:   strings.TrimSuffix(u.Path, "/"),
+	}, true
 }

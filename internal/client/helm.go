@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -85,7 +87,36 @@ type ChartVersion struct {
 
 // GetChartVersions fetches the available versions for a chart from a given repository URL.
 func (c *HelmClient) GetChartVersions(ctx context.Context, repoURL, chartName string) ([]string, error) {
-	index, err := c.downloadIndexFile(ctx, repoURL)
+	return c.GetChartVersionsWithAuth(ctx, repoURL, chartName, BasicAuth{})
+}
+
+// BasicAuth is the HTTP basic credential for a private chart repository.
+// The zero value sends no Authorization header.
+type BasicAuth struct {
+	Username string
+	Password string
+}
+
+func (a BasicAuth) empty() bool { return a.Username == "" && a.Password == "" }
+
+// cacheKey keeps fetches made with different credentials apart, so an
+// anonymous 401 cached for one caller is never served to a caller that
+// has the right credentials (and the other way round). The password is
+// hashed so it never sits in the map as plain text.
+func (a BasicAuth) cacheKey(repoURL string) string {
+	if a.empty() {
+		return repoURL
+	}
+	sum := sha256.Sum256([]byte(a.Password))
+	return repoURL + "\x00" + a.Username + "\x00" + hex.EncodeToString(sum[:])
+}
+
+// GetChartVersionsWithAuth is GetChartVersions for a repository that
+// needs HTTP basic auth (for example one whose credentials ArgoCD keeps
+// in a repository secret). Go's HTTP client drops the Authorization
+// header if the server redirects to another host.
+func (c *HelmClient) GetChartVersionsWithAuth(ctx context.Context, repoURL, chartName string, auth BasicAuth) ([]string, error) {
+	index, err := c.downloadIndexFile(ctx, repoURL, auth)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download index file from %s: %w", repoURL, err)
 	}
@@ -107,7 +138,8 @@ func (c *HelmClient) GetChartVersions(ctx context.Context, repoURL, chartName st
 // it at most once per HelmClient lifetime (see the cache/singleflight
 // doc on HelmClient) regardless of how many resources share that repo
 // or how many of those lookups happen concurrently.
-func (c *HelmClient) downloadIndexFile(ctx context.Context, repoURL string) (*IndexFile, error) {
+func (c *HelmClient) downloadIndexFile(ctx context.Context, repoURL string, auth BasicAuth) (*IndexFile, error) {
+	key := auth.cacheKey(repoURL)
 	c.indexMu.Lock()
 	if c.indexCache == nil {
 		// Lazily initialized rather than only in NewHelmClient: tests
@@ -116,17 +148,17 @@ func (c *HelmClient) downloadIndexFile(ctx context.Context, repoURL string) (*In
 		// panic on a nil map just because they skipped the constructor.
 		c.indexCache = make(map[string]indexCacheEntry)
 	}
-	if entry, ok := c.indexCache[repoURL]; ok {
+	if entry, ok := c.indexCache[key]; ok {
 		c.indexMu.Unlock()
 		return entry.index, entry.err
 	}
 	c.indexMu.Unlock()
 
-	v, err, _ := c.indexFlight.Do(repoURL, func() (interface{}, error) {
-		index, ferr := c.fetchIndexFile(ctx, repoURL)
+	v, err, _ := c.indexFlight.Do(key, func() (interface{}, error) {
+		index, ferr := c.fetchIndexFile(ctx, repoURL, auth)
 
 		c.indexMu.Lock()
-		c.indexCache[repoURL] = indexCacheEntry{index: index, err: ferr}
+		c.indexCache[key] = indexCacheEntry{index: index, err: ferr}
 		c.indexMu.Unlock()
 
 		return index, ferr
@@ -141,7 +173,7 @@ func (c *HelmClient) downloadIndexFile(ctx context.Context, repoURL string) (*In
 // repository's index.yaml. Never call this directly — go through
 // downloadIndexFile so concurrent/repeated lookups for the same repo
 // share one result.
-func (c *HelmClient) fetchIndexFile(ctx context.Context, repoURL string) (*IndexFile, error) {
+func (c *HelmClient) fetchIndexFile(ctx context.Context, repoURL string, auth BasicAuth) (*IndexFile, error) {
 	// Ensure the URL ends with a slash so we can append 'index.yaml'
 	if !strings.HasSuffix(repoURL, "/") {
 		repoURL += "/"
@@ -151,6 +183,9 @@ func (c *HelmClient) fetchIndexFile(ctx context.Context, repoURL string) (*Index
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, indexURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	if !auth.empty() {
+		req.SetBasicAuth(auth.Username, auth.Password)
 	}
 
 	resp, err := c.HTTPClient.Do(req)
