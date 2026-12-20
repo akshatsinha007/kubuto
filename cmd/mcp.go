@@ -29,6 +29,10 @@ The cluster is fixed when the server starts: --kubeconfig / --context /
 --config here, or KUBECONFIG and the config file. Tool arguments can't
 change it, and every tool is read-only.
 
+get_latest_chart_version only queries public http(s) chart repositories;
+tailnet/localhost/private-network URLs are rejected unless you pass
+--allow-local-repos (useful for a local test server).
+
 Example (Claude Code):
   claude mcp add kubuto -- kubuto mcp --context prod`,
 	Args: cobra.NoArgs,
@@ -56,11 +60,13 @@ func runMCP(cmd *cobra.Command, args []string) error {
 		return errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to load config: %v", err), err)
 	}
 	verbose, _ := cmd.Flags().GetBool("verbose")
+	allowLocalRepos, _ := cmd.Flags().GetBool("allow-local-repos")
 
 	server, err := mcp.NewServer(mcp.Options{
-		LoadConfig: loadConfig,
-		Version:    Version,
-		Logger:     utils.NewLogger(&cfg.Logging, verbose),
+		LoadConfig:         loadConfig,
+		Version:            Version,
+		Logger:             utils.NewLogger(&cfg.Logging, verbose),
+		AllowLocalRepoURLs: allowLocalRepos,
 	})
 	if err != nil {
 		return errs.New(errs.CodeInvalidInput, err.Error(), err)
@@ -82,5 +88,6 @@ func runMCP(cmd *cobra.Command, args []string) error {
 func init() {
 	rootCmd.AddCommand(mcpCmd)
 	mcpCmd.Flags().StringVar(&mcpContext, "context", "", "kubeconfig context to scan (default: current context)")
+	mcpCmd.Flags().Bool("allow-local-repos", false, "let get_latest_chart_version query localhost/private-network chart repos (off by default)")
 	mcpCmd.Flags().BoolP("verbose", "v", false, "Debug logs on stderr")
 }

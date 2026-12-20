@@ -1,6 +1,7 @@
 package output
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/akshatsinha007/kubuto/pkg/types"
@@ -9,6 +10,10 @@ import (
 
 // RenderTable prints the scan results in a table format using go-pretty.
 func RenderTable(result *types.ScanResult) {
+	if len(result.Resources) == 0 {
+		fmt.Fprintln(os.Stdout, "No resources found.")
+		return
+	}
 	t := table.NewWriter()
 	t.SetOutputMirror(os.Stdout)
 

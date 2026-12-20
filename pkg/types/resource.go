@@ -4,19 +4,23 @@ import "time"
 
 // Resource represents any scannable Kubernetes resource
 type Resource struct {
-	ID             string            `json:"id" yaml:"id"`
-	Name           string            `json:"name" yaml:"name"`
-	Namespace      string            `json:"namespace" yaml:"namespace"`
-	Type           ResourceType      `json:"type" yaml:"type"`
-	CurrentVersion string            `json:"current_version" yaml:"current_version"`
-	LatestVersion  string            `json:"latest_version" yaml:"latest_version"`
-	LatestMinor    string            `json:"latest_minor" yaml:"latest_minor"`
-	LatestPatch    string            `json:"latest_patch" yaml:"latest_patch"`
-	Repository     string            `json:"repository" yaml:"repository"`
-	UpdateStatus   UpdateStatus      `json:"update_status" yaml:"update_status"`
-	Labels         map[string]string `json:"labels" yaml:"labels"`
-	Annotations    map[string]string `json:"annotations" yaml:"annotations"`
-	LastChecked    time.Time         `json:"last_checked" yaml:"last_checked"`
+	ID             string       `json:"id" yaml:"id"`
+	Name           string       `json:"name" yaml:"name"`
+	Namespace      string       `json:"namespace" yaml:"namespace"`
+	Type           ResourceType `json:"type" yaml:"type"`
+	CurrentVersion string       `json:"current_version" yaml:"current_version"`
+	LatestVersion  string       `json:"latest_version" yaml:"latest_version"`
+	LatestMinor    string       `json:"latest_minor" yaml:"latest_minor"`
+	LatestPatch    string       `json:"latest_patch" yaml:"latest_patch"`
+	// LatestPrerelease is the highest pre-release version newer than the
+	// current (or latest stable) version, exactly as published. Omitted
+	// when the source has no newer pre-release.
+	LatestPrerelease string            `json:"latest_prerelease,omitempty" yaml:"latest_prerelease,omitempty"`
+	Repository       string            `json:"repository" yaml:"repository"`
+	UpdateStatus     UpdateStatus      `json:"update_status" yaml:"update_status"`
+	Labels           map[string]string `json:"labels" yaml:"labels"`
+	Annotations      map[string]string `json:"annotations" yaml:"annotations"`
+	LastChecked      time.Time         `json:"last_checked" yaml:"last_checked"`
 
 	// Chart is the chart name the row resolves to (Helm release's
 	// Chart.yaml name, ArgoCD source chart, Flux chart spec). It can

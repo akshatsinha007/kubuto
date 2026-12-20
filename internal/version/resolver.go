@@ -75,6 +75,27 @@ func Resolve(currentVersion *semver.Version, availableVersions []*semver.Version
 	return
 }
 
+// LatestPrerelease returns the highest pre-release version that is newer
+// than floor (when floor is non-nil). It returns nil when there is none.
+// Callers pass the newest stable version found (or the current version
+// when there is no stable update) as floor so a pre-release older than
+// what is already available is not reported.
+func LatestPrerelease(floor *semver.Version, availableVersions []*semver.Version) *semver.Version {
+	var latest *semver.Version
+	for _, v := range availableVersions {
+		if v == nil || v.Prerelease() == "" {
+			continue
+		}
+		if floor != nil && !v.GreaterThan(floor) {
+			continue
+		}
+		if latest == nil || v.GreaterThan(latest) {
+			latest = v
+		}
+	}
+	return latest
+}
+
 // StringsToVersions converts a slice of version strings to a slice of semver.Version objects.
 // It ignores any strings that cannot be parsed as a valid semantic version.
 func StringsToVersions(versionStrings []string) []*semver.Version {

@@ -198,7 +198,7 @@ func TestMCP_ScanCluster(t *testing.T) {
 	res, text := callTool(t, cs, "scan_cluster", map[string]any{})
 	require.False(t, res.IsError, text)
 	assert.Contains(t, text, `cluster "test-cluster"`)
-	assert.Contains(t, text, "1 have a newer version")
+	assert.Contains(t, text, "1 has a newer version")
 	// Second content block is the same result as JSON text.
 	require.Len(t, res.Content, 2)
 	assert.True(t, json.Valid([]byte(res.Content[1].(*sdk.TextContent).Text)))
@@ -257,7 +257,7 @@ func TestMCP_ScanClusterUnreachableIsToolError(t *testing.T) {
 }
 
 func TestMCP_GetLatestChartVersion(t *testing.T) {
-	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", "")})
+	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", ""), AllowLocalRepoURLs: true})
 	require.NoError(t, err)
 	cs := connect(t, s)
 
@@ -293,6 +293,41 @@ func TestMCP_GetLatestChartVersion(t *testing.T) {
 		assert.True(t, res.IsError, args)
 		assert.True(t, strings.Contains(text, `"code":"`+code+`"`), "%s → %s", args, text)
 	}
+}
+
+func TestMCP_GetLatestChartVersionBlocksLocalAddresses(t *testing.T) {
+	s, err := NewServer(Options{LoadConfig: fakeEnv(t, "", "")})
+	require.NoError(t, err)
+	cs := connect(t, s)
+
+	for _, repoURL := range []string{
+		"http://127.0.0.1:9/charts",
+		"http://localhost:9/charts",
+		"http://[::1]:9/charts",
+		"http://10.0.0.1/charts",
+		"http://169.254.169.254/latest/meta-data",
+		"http://192.168.1.10/charts",
+	} {
+		res, text := callTool(t, cs, "get_latest_chart_version", map[string]any{"repo_url": repoURL, "chart": "app"})
+		assert.True(t, res.IsError, repoURL)
+		assert.Contains(t, text, `"code":"INVALID_INPUT"`, repoURL)
+		assert.Contains(t, text, "non-public address", repoURL)
+	}
+}
+
+func TestSafeHTTPClientBlocksLocalDial(t *testing.T) {
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "apiVersion: v1\nentries:\n  app:\n  - version: 1.0.0\n")
+	}))
+	defer local.Close()
+	// The dial-time guard also covers redirects and DNS rebinding, which
+	// validateRepoURL's preflight check alone cannot stop.
+	c := safeHTTPClient(nil)
+	req, err := http.NewRequest(http.MethodGet, local.URL+"/index.yaml", nil)
+	require.NoError(t, err)
+	_, err = c.Do(req)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "non-public address")
 }
 
 func TestMCP_SchemaResource(t *testing.T) {

@@ -136,6 +136,15 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 
 	// Strategy 2: Check the 'sources' field in Chart.yaml.
 	s.logger.V(1).Info("Strategy 2: Checking 'sources' field in Chart.yaml", "release", res.Name)
+	var failedRepo string
+	var failedReason types.StatusReason
+	recordFailure := func(repoURL string, err error) {
+		reason := reasonFromLookupError(err)
+		if reasonPriority(reason) > reasonPriority(failedReason) {
+			failedRepo = repoURL
+			failedReason = reason
+		}
+	}
 	for _, sourceURL := range rel.Chart.Metadata.Sources {
 		repoURL := sourceURL
 		// Handle index.yaml URLs
@@ -159,6 +168,8 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 			s.analyzeVersions(&res, currentVersion, versions)
 			return res
 		}
+		s.logger.V(1).Info("Error reading source repository", "repoURL", repoURL, "chart", chartName, "error", err)
+		recordFailure(repoURL, err)
 	}
 
 	// Strategy 3: Check configured custom repositories by URL.
@@ -173,6 +184,8 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 				s.analyzeVersions(&res, currentVersion, versions)
 				return res // Stop after finding the first match.
 			}
+			s.logger.V(1).Info("Error reading custom repository", "repoURL", customRepo.URL, "chart", chartName, "error", err)
+			recordFailure(customRepo.URL, err)
 		}
 	}
 
@@ -181,24 +194,37 @@ func (s *HelmScanner) processRelease(ctx context.Context, rel *release.Release, 
 	repoName, officialChartName, err := s.artifactHubClient.SearchChart(ctx, chartName)
 	if err == nil {
 		s.logger.V(1).Info("Found chart on Artifact Hub", "chart", chartName, "repo", repoName)
-		versions, err := s.artifactHubClient.GetChartVersions(ctx, repoName, officialChartName)
-		if err == nil {
+		versions, verr := s.artifactHubClient.GetChartVersions(ctx, repoName, officialChartName)
+		if verr == nil {
 			res.Repository = fmt.Sprintf("artifacthub://%s", repoName)
 			s.analyzeVersions(&res, currentVersion, versions)
 			return res
-		} else {
-			s.logger.V(1).Info("Error getting versions from Artifact Hub after successful search", "repo", repoName, "chart", officialChartName, "error", err)
-			res.StatusReason = reasonFromLookupError(err)
-			return res
 		}
+		s.logger.V(1).Info("Error getting versions from Artifact Hub after successful search", "repo", repoName, "chart", officialChartName, "error", verr)
+		if failedReason != "" {
+			// The chart's own source failed earlier; that is the more
+			// actionable reason than a secondary Artifact Hub error.
+			res.Repository = failedRepo
+			res.StatusReason = failedReason
+		} else {
+			res.StatusReason = reasonFromLookupError(verr)
+		}
+		return res
 	}
 
 	s.logger.V(1).Info("Could not determine repository for chart", "chart", chartName, "release", res.Name)
-	if err != nil && !errors.Is(err, client.ErrChartNotFound) {
+	switch {
+	case failedReason != "":
+		// Keep the reason and repository URL from the explicit source
+		// lookup (e.g. private_repo on a 401) instead of downgrading it to
+		// repo_unknown when the Artifact Hub fallback also misses.
+		res.Repository = failedRepo
+		res.StatusReason = failedReason
+	case err != nil && !errors.Is(err, client.ErrChartNotFound):
 		// The last resort (Artifact Hub search) itself failed — we don't
 		// know whether the chart exists anywhere.
 		res.StatusReason = reasonFromLookupError(err)
-	} else {
+	default:
 		res.StatusReason = types.StatusReasonRepoUnknown
 	}
 	return res
@@ -222,6 +248,13 @@ func (s *HelmScanner) analyzeVersions(res *types.Resource, currentVer *semver.Ve
 	}
 	if latestPatch != nil {
 		res.LatestPatch = latestPatch.Original()
+	}
+	floor := currentVer
+	if latest != nil {
+		floor = latest
+	}
+	if pre := version.LatestPrerelease(floor, availableVers); pre != nil {
+		res.LatestPrerelease = pre.Original()
 	}
 }
 

@@ -85,7 +85,7 @@ func runCompatCluster(cmd *cobra.Command, args []string) error {
 	if k8sVersion == "" {
 		kubeClient, err := client.NewKubeClient(&cfg.Cluster)
 		if err != nil {
-			return errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to create kubernetes client: %v", err), err)
+			return errs.New(errs.KubeClientErrorCode(err), fmt.Sprintf("failed to create kubernetes client: %v", err), err)
 		}
 		k8sVersion, err = client.GetClusterK8sVersion(kubeClient)
 		if err != nil {

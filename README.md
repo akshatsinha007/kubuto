@@ -75,7 +75,7 @@ claude mcp add kubuto -- kubuto mcp --context my-cluster
 | Tool | What it returns |
 |---|---|
 | `scan_cluster` | The full scan result (same JSON as `kubuto scan -o json`) plus a one-paragraph summary. Inputs: `namespaces`, `gitops` (`none`/`argocd`/`flux`/`all`, default `all`), `include_images`, `status` filter, `destination_cluster`. |
-| `get_latest_chart_version` | Latest stable version of a chart in an HTTP(S) chart repo. Needs no cluster access. |
+| `get_latest_chart_version` | Latest stable version of a chart in an HTTP(S) chart repo (plus any newer pre-release). Needs no cluster access. Local/private-network repo URLs are rejected unless the server is started with `--allow-local-repos`. |
 | `check_compat` | Whether a chart version works on a target Kubernetes version. Only offered when `engine.api_key` is set. |
 | `compat_cluster` | Every deployed chart checked against a target Kubernetes version. Only offered when `engine.api_key` is set. |
 
@@ -115,7 +115,7 @@ See `example-config.yaml` for a complete example.
 
 ## How version resolution works
 
-For each discovered resource, `kubuto` fetches its chart repository's `index.yaml` once and picks the highest non-prerelease version, reported exactly as the repository publishes it (`v1.16.2` stays `v1.16.2`). This is deliberately conservative: an OCI-based chart, a raw git source, or a private repo it can't reach anonymously all produce an honest `unknown` rather than a guess, and each such row says why in `status_reason`:
+For each discovered resource, `kubuto` fetches its chart repository's `index.yaml` once and picks the highest non-prerelease version, reported exactly as the repository publishes it (`v1.16.2` stays `v1.16.2`). If a newer pre-release exists it is reported separately in `latest_prerelease` (omitted when none), so the conservative stable-only update status is never hiding it. This is deliberately conservative: an OCI-based chart, a raw git source, or a private repo it can't reach anonymously all produce an honest `unknown` rather than a guess, and each such row says why in `status_reason`:
 
 | `status_reason` | Meaning |
 |---|---|

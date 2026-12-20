@@ -52,7 +52,7 @@ func RunClusterScan(ctx context.Context, params ClusterScanParams) (*types.ScanR
 
 	kubeClient, err := client.NewKubeClient(&cfg.Cluster)
 	if err != nil {
-		return nil, errs.New(errs.CodeInvalidInput, fmt.Sprintf("failed to create kubernetes client: %v", err), err)
+		return nil, errs.New(errs.KubeClientErrorCode(err), fmt.Sprintf("failed to create kubernetes client: %v", err), err)
 	}
 
 	logger := params.Logger

@@ -82,3 +82,17 @@ func TestTransparencyNotes_FromStatusReason(t *testing.T) {
 		t.Errorf("notes[2] = %q, want %q", notes[2], want)
 	}
 }
+
+func TestTransparencyNotes_Prerelease(t *testing.T) {
+	resources := []types.Resource{
+		{Name: "a", CurrentVersion: "1.0.0", LatestPrerelease: "2.0.0-rc.1"},
+		{Name: "b", CurrentVersion: "1.0.0"},
+	}
+	notes := TransparencyNotes(resources)
+	if len(notes) != 1 {
+		t.Fatalf("expected 1 note, got %d: %v", len(notes), notes)
+	}
+	if want := "1 row(s) have a newer pre-release available."; notes[0] != want {
+		t.Errorf("note = %q, want %q", notes[0], want)
+	}
+}

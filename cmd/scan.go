@@ -215,7 +215,7 @@ func init() {
 	scanCmd.Flags().StringSlice("type", []string{"helm"}, "Resource types to scan (helm, image)")
 	scanCmd.Flags().Bool("all", false, "Scan helm + flux + argocd in one pass (excludes images; mutually exclusive with --gitops)")
 	scanCmd.Flags().StringP("output", "o", "table", "Output format (table, json, yaml)")
-	scanCmd.Flags().StringSlice("filter", []string{}, "Filter results (current,patch,minor,major,deprecated)")
+	scanCmd.Flags().StringSlice("filter", []string{}, "Filter results (current,patch,minor,major,deprecated,unknown,digest-update,pinned-digest)")
 	scanCmd.Flags().String("sort-by", "name", "Sort results by field (name,namespace,status,risk,destination)")
 	scanCmd.Flags().Bool("security-only", false, "Show only resources with security updates")
 	_ = scanCmd.Flags().MarkDeprecated("security-only", "security risk is not computed yet, so this currently returns no rows")

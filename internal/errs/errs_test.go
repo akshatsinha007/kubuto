@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"testing"
 	"time"
@@ -54,6 +55,15 @@ func TestFromKube(t *testing.T) {
 	}
 	if e := FromKube(apierrors.NewTooManyRequests("slow", 7)); e.RetryAfter != 7*time.Second {
 		t.Errorf("RetryAfter = %v, want 7s", e.RetryAfter)
+	}
+}
+
+func TestKubeClientErrorCode(t *testing.T) {
+	if got := KubeClientErrorCode(fmt.Errorf("load: %w", fs.ErrNotExist)); got != CodeAuthRequired {
+		t.Errorf("missing kubeconfig = %s, want %s", got, CodeAuthRequired)
+	}
+	if got := KubeClientErrorCode(errors.New("yaml: line 1: bad")); got != CodeInvalidInput {
+		t.Errorf("malformed kubeconfig = %s, want %s", got, CodeInvalidInput)
 	}
 }
 

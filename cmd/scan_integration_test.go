@@ -290,6 +290,22 @@ func TestScanIntegration_InvalidInputExit2(t *testing.T) {
 	}
 }
 
+func TestScanIntegration_MissingKubeconfigExit3(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("logging:\n  level: info\n"), 0o600))
+
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	code, stdout, stderr := runKubuto(t, "scan", "-o", "json", "--config", cfg, "--kubeconfig", missing)
+	assert.Equal(t, errs.ExitClusterFail, code, stderr)
+	assert.Contains(t, stdout, `"code": "AUTH_REQUIRED"`)
+
+	bad := filepath.Join(t.TempDir(), "bad-kubeconfig")
+	require.NoError(t, os.WriteFile(bad, []byte("not: [valid"), 0o600))
+	code, stdout, stderr = runKubuto(t, "scan", "-o", "json", "--config", cfg, "--kubeconfig", bad)
+	assert.Equal(t, errs.ExitInvalid, code, stderr)
+	assert.Contains(t, stdout, `"code": "INVALID_INPUT"`)
+}
+
 func TestApplyScanFlagOverrides_ConfigWinsUnlessFlagSet(t *testing.T) {
 	newFlags := func() *pflag.FlagSet {
 		fs := pflag.NewFlagSet("scan", pflag.ContinueOnError)

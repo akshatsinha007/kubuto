@@ -61,6 +61,9 @@ func FormatTo(result *types.ScanResult, format string, exportPath string) error 
 
 // renderTableText renders scan results as a simple text table (for file export).
 func renderTableText(result *types.ScanResult) string {
+	if len(result.Resources) == 0 {
+		return "No resources found.\n"
+	}
 	var lines []string
 
 	hasCompat, hasDestination := detectOptionalColumns(result.Resources)

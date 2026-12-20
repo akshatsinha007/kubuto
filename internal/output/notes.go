@@ -25,7 +25,11 @@ import (
 // still recognised by their old shape.
 func TransparencyNotes(resources []types.Resource) []string {
 	counts := map[types.StatusReason]int{}
+	prereleaseCount := 0
 	for _, r := range resources {
+		if r.LatestPrerelease != "" {
+			prereleaseCount++
+		}
 		reason := r.StatusReason
 		if reason == "" {
 			switch {
@@ -50,6 +54,10 @@ func TransparencyNotes(resources []types.Resource) []string {
 	if n := counts[types.StatusReasonGitPinned]; n > 0 {
 		notes = append(notes, fmt.Sprintf(
 			"%d chart(s) pinned to a git revision, not a real chart version (non-Helm or unresolvable source).", n))
+	}
+	if prereleaseCount > 0 {
+		notes = append(notes, fmt.Sprintf(
+			"%d row(s) have a newer pre-release available.", prereleaseCount))
 	}
 	for _, rn := range otherReasonNotes {
 		if n := counts[rn.reason]; n > 0 {

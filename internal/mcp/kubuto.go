@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Masterminds/semver/v3"
 	"github.com/go-logr/logr"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -43,6 +42,11 @@ type Options struct {
 	Logger  logr.Logger
 	// HTTPClient is used by get_latest_chart_version (nil = default).
 	HTTPClient *http.Client
+	// AllowLocalRepoURLs lets get_latest_chart_version fetch loopback,
+	// private and link-local chart repositories. Off by default so an
+	// agent cannot use the tool to probe internal services. Intended for
+	// local test/development repositories.
+	AllowLocalRepoURLs bool
 }
 
 const instructions = `Kubuto reports what Helm charts (and optionally container images) are deployed in the Kubernetes cluster this server was started against, and which newer versions exist.
@@ -225,10 +229,14 @@ func Summarize(r *types.ScanResult) string {
 
 	byStatus := map[types.UpdateStatus]int{}
 	reasons := map[types.StatusReason]int{}
+	prereleaseOnly := 0
 	for _, res := range r.Resources {
 		byStatus[res.UpdateStatus]++
 		if res.StatusReason != "" {
 			reasons[res.StatusReason]++
+		}
+		if res.LatestPrerelease != "" && res.LatestVersion == "" {
+			prereleaseOnly++
 		}
 	}
 	if st.UpdatesAvailable > 0 {
@@ -239,9 +247,20 @@ func Summarize(r *types.ScanResult) string {
 				parts = append(parts, fmt.Sprintf("%d %s", n, strings.TrimSuffix(string(s), "-available")))
 			}
 		}
-		fmt.Fprintf(&b, " %d have a newer version (%s).", st.UpdatesAvailable, strings.Join(parts, ", "))
+		verb := "have"
+		if st.UpdatesAvailable == 1 {
+			verb = "has"
+		}
+		fmt.Fprintf(&b, " %d %s a newer version (%s).", st.UpdatesAvailable, verb, strings.Join(parts, ", "))
 	}
 	fmt.Fprintf(&b, " %d current.", st.CurrentResources)
+	if prereleaseOnly > 0 {
+		verb := "have"
+		if prereleaseOnly == 1 {
+			verb = "has"
+		}
+		fmt.Fprintf(&b, " %d %s a newer pre-release only.", prereleaseOnly, verb)
+	}
 	if st.UnknownResources > 0 {
 		keys := make([]string, 0, len(reasons))
 		for k := range reasons {
@@ -327,9 +346,17 @@ func (k *kubutoTools) latestChartVersion(ctx context.Context, raw json.RawMessag
 
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	if !k.opts.AllowLocalRepoURLs {
+		if err := validateRepoURL(ctx, a.RepoURL); err != nil {
+			return errorResult(errs.InvalidInput("%v", err))
+		}
+	}
 	hc := client.NewHelmClient()
 	if k.opts.HTTPClient != nil {
 		hc.HTTPClient = k.opts.HTTPClient
+	}
+	if !k.opts.AllowLocalRepoURLs {
+		hc.HTTPClient = safeHTTPClient(hc.HTTPClient)
 	}
 	versions, err := hc.GetChartVersions(ctx, a.RepoURL, a.Chart)
 	if err != nil {
@@ -341,13 +368,7 @@ func (k *kubutoTools) latestChartVersion(ctx context.Context, raw json.RawMessag
 		return errorResult(errs.New(errs.CodeInvalidInput, fmt.Sprintf("chart %q has no semantic versions in %s", a.Chart, a.RepoURL), nil))
 	}
 	out := latestResult{Chart: a.Chart, Repository: a.RepoURL, LatestVersion: latest.Original(), VersionsFound: len(versions)}
-	var pre *semver.Version
-	for _, v := range parsed {
-		if v.Prerelease() != "" && v.GreaterThan(latest) && (pre == nil || v.GreaterThan(pre)) {
-			pre = v
-		}
-	}
-	if pre != nil {
+	if pre := version.LatestPrerelease(latest, parsed); pre != nil {
 		out.LatestPrerelease = pre.Original()
 	}
 	text := fmt.Sprintf("Latest stable version of %s in %s is %s (%d versions listed).", a.Chart, a.RepoURL, out.LatestVersion, len(versions))

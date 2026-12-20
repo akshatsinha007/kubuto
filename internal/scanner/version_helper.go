@@ -118,6 +118,13 @@ func ResolveLatestFromIndexWithAuth(
 	if latestPatch != nil {
 		res.LatestPatch = latestPatch.Original()
 	}
+	floor := currentVer
+	if latest != nil {
+		floor = latest
+	}
+	if pre := version.LatestPrerelease(floor, parsed); pre != nil {
+		res.LatestPrerelease = pre.Original()
+	}
 	res.StatusReason = ""
 }
 

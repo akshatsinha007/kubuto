@@ -52,6 +52,7 @@
         "latest_version": {"type": "string", "description": "Highest stable version found; empty when unknown or already current."},
         "latest_minor": {"type": "string", "description": "Highest version within the current major."},
         "latest_patch": {"type": "string", "description": "Highest version within the current minor."},
+        "latest_prerelease": {"type": "string", "description": "Highest pre-release version newer than current/latest stable, exactly as published; omitted when none."},
         "repository": {"type": "string"},
         "update_status": {"type": "string", "enum": ["current", "patch-available", "minor-available", "major-available", "unknown", "deprecated", "digest-update-available", "pinned-digest"]},
         "status_reason": {"type": "string", "description": "Why a row is unknown. Known values: oci_not_supported, private_repo, git_pinned, repo_unreachable, chart_not_in_repo, repo_unknown, version_unparseable, version_range, source_not_found, not_a_chart_repo. New values may be added."},

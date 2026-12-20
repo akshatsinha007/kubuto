@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 // Code is a stable, machine-readable error identifier.
@@ -154,6 +156,17 @@ func FromKube(err error) *Error {
 		return &Error{Code: CodeClusterUnreachable, Message: msg, Err: err, Retryable: true}
 	}
 	return &Error{Code: CodeInternal, Message: msg, Err: err}
+}
+
+// KubeClientErrorCode classifies an error from building a Kubernetes
+// client out of kubeconfig. A missing kubeconfig file or an empty /
+// unconfigured kubeconfig is a credentials problem (exit 3,
+// AUTH_REQUIRED); a malformed kubeconfig is invalid input (exit 2).
+func KubeClientErrorCode(err error) Code {
+	if err != nil && (errors.Is(err, fs.ErrNotExist) || clientcmd.IsEmptyConfig(err)) {
+		return CodeAuthRequired
+	}
+	return CodeInvalidInput
 }
 
 // IsNetworkError reports whether err looks like a transport failure

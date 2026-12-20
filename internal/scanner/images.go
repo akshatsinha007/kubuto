@@ -165,6 +165,13 @@ func (s *ImageScanner) processWorkload(ctx context.Context, spec *corev1.PodSpec
 		if latestPatch != nil {
 			res.LatestPatch = latestPatch.Original()
 		}
+		floor := currentVersion
+		if latest != nil {
+			floor = latest
+		}
+		if pre := version.LatestPrerelease(floor, availableVers); pre != nil {
+			res.LatestPrerelease = pre.Original()
+		}
 		s.logger.V(1).Info("Resolved versions", "imageName", imageName, "latest", res.LatestVersion)
 		resources = append(resources, res)
 	}

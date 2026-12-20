@@ -82,6 +82,19 @@ func TestResolve_WithPrerelease(t *testing.T) {
 	assert.Equal(t, expectedLatestPre.String(), latestPre.String(), "Should pick the final release as latest")
 }
 
+func TestLatestPrerelease(t *testing.T) {
+	floor, err := semver.NewVersion("1.0.0")
+	require.NoError(t, err)
+	parsed := StringsToVersions([]string{"2.0.0-rc.1", "2.0.0-beta.1", "1.0.0", "0.9.0-alpha"})
+
+	pre := LatestPrerelease(floor, parsed)
+	require.NotNil(t, pre)
+	assert.Equal(t, "2.0.0-rc.1", pre.Original())
+
+	assert.Nil(t, LatestPrerelease(floor, StringsToVersions([]string{"1.0.0", "0.9.0-alpha"})))
+	assert.Nil(t, LatestPrerelease(nil, StringsToVersions([]string{"1.0.0"})))
+}
+
 func TestStringsToVersions(t *testing.T) {
 	input := []string{"1.0.0", "invalid", "1.2.3-alpha", "2.0.0"}
 	versions := StringsToVersions(input)
