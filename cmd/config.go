@@ -7,7 +7,7 @@ import (
 
 	"github.com/akshatsinha007/kubuto/internal/config"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 var configCmd = &cobra.Command{

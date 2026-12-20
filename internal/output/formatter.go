@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/akshatsinha007/kubuto/pkg/types"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // Format prints the scan results in the specified format.

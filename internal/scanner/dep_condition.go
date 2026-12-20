@@ -35,7 +35,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // isDepEnabled reports whether a Helm subchart dependency would actually

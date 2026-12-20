@@ -33,7 +33,7 @@ curl -sSL https://raw.githubusercontent.com/akshatsinha007/kubuto/main/install.s
 ```
 Covers `darwin`/`linux` on `amd64`/`arm64`. Installs to `/usr/local/bin` by default — override with `KUBUTO_INSTALL_DIR`, or pin a version with `KUBUTO_VERSION=v0.1.0`. Or just grab the archive for your platform directly from the [releases page](https://github.com/akshatsinha007/kubuto/releases/latest).
 
-**From source** (Go 1.24+):
+**From source** (Go 1.27+):
 ```bash
 git clone https://github.com/akshatsinha007/kubuto.git
 cd kubuto && go build -o /usr/local/bin/kubuto ./cmd/kubuto

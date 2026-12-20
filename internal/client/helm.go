@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/sync/singleflight"
-	"gopkg.in/yaml.v3"
 )
 
 // HelmClient is a client for interacting with Helm repositories.
